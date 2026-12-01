@@ -134,7 +134,7 @@ const makeLogger = (onError: (msg: string) => void): Logger => {
       // a failed decrypt is expected after a relink (sessions are rebuilt; the sender retries, the placeholder queue covers the rest): count, don't dump
       const kind = classifyDecryptError(m, ((obj as { err?: unknown } | undefined)?.err as Error | undefined)?.message);
       // monitoring (core diag.ts): which kind of failure, for own or other people's messages, addressed by number or LID; never content
-      if (kind) { const k = (obj as { key?: { remoteJid?: string; fromMe?: boolean; participant?: string } } | undefined)?.key; try { (globalThis as any).__unimsgDiag?.log("decrypt-fail", { account: "whatsapp", kind, fromMe: !!k?.fromMe, jid: jidForm(k?.remoteJid), participant: k?.participant ? jidForm(k.participant) : undefined }); } catch { /* log only */ } }
+      if (kind) { const k = (obj as { key?: { remoteJid?: string; fromMe?: boolean; participant?: string } } | undefined)?.key; try { (globalThis as any).__unimsgDiag?.log("decrypt-fail", { account: "whatsapp", failure: kind, fromMe: !!k?.fromMe, jid: jidForm(k?.remoteJid), participant: k?.participant ? jidForm(k.participant) : undefined }); } catch { /* log only */ } }
       if (kind) { if (TRACE) dbg(`decrypt-fail[${kind}]: ${scrub(m).slice(0, 160)}${errInfo(obj)} jid=${jidForm((obj as { key?: { remoteJid?: string } } | undefined)?.key?.remoteJid)}`); noise.bump(kind); return; }
       if (DEBUG) dbg(`lib error: ${scrub(m)}${errInfo(obj)}`);
       onError(m);

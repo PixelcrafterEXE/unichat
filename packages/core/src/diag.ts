@@ -25,7 +25,7 @@ export class DiagLog {
       const f: Record<string, unknown> = {}; for (const [k, v] of Object.entries(fields)) if (v !== undefined) f[k] = clip(v);
       const sig = signature(kind, f), now = this.now(), s = this.seen.get(sig), every = this.o.everyMs ?? 60_000;
       if (s && now - s.at < every) { s.suppressed++; return; }
-      const e: DiagEntry = { t: new Date(now).toISOString(), kind, ...f, ...(s?.suppressed ? { repeat: s.suppressed } : {}) };
+      const e: DiagEntry = { t: new Date(now).toISOString(), ...f, kind, // a field named `kind` never replaces the entry's kind ...(s?.suppressed ? { repeat: s.suppressed } : {}) };
       this.seen.set(sig, { at: now, suppressed: 0 });
       if (this.seen.size > 2000) this.seen.delete(this.seen.keys().next().value!);
       mkdirSync(join(this.file, ".."), { recursive: true });
