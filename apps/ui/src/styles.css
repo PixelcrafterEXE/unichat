@@ -669,6 +669,9 @@ html:not(.bubbles) .mfoot.ov { display: flex; }
 .chip .cemoji { width: 14px; height: 14px; }
 .chip.add { padding: 0 6px; display: none; } .msg:hover .chip.add { display: inline-flex; }
 .bubbles .reactions { margin: 2px 0 -11px; position: relative; z-index: 1; }
+/* a reaction can be any text on some networks (e.g. a link): it is cut with an ellipsis, never wider than the message (it pushed the chat into a horizontal scroll) */
+.reactions { min-width: 0; max-width: 100%; } .reactions .chip { min-width: 0; max-width: 100%; }
+.reactions .chip .rtext { display: inline-block; max-width: 12em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
 .bubbles .msg.hasreact { margin-bottom: 11px; }
 .bubbles .chip { box-shadow: 0 0 0 2px var(--bg); background: var(--bg2); }
 .bubbles .msg.mine .chip, .bubbles .msg.mine .chip.mine { background: var(--bg2); border-color: var(--border); color: var(--fg); }
