@@ -158,6 +158,18 @@ test("a chat full of pictures through the holder (#120): 40 downloads at once al
   await stop(A, B);
 });
 
+test("an account relayed automatically uses this device's own login once it has one (Discord hung at 'Connecting… via <device>')", async () => {
+  const { n: A } = await holder("Laptop"); const { n: B, w: wb } = await mirror("Phone");
+  await pairUp(A, B); await hasMirror(B); await allow(A, B, true);
+  await until(async () => (await acct(B))?.via?.kind === "relay", "B uses it through the holder", 15_000);
+  // a login of its own arrives here (e.g. a copied session)
+  mkdirSync(join(B.dir, "accounts", ACCT), { recursive: true }); writeFileSync(join(B.dir, "accounts", ACCT, "session.secret"), "OWN-SESSION");
+  await (B.svc as any).proxies.reconcile();
+  await until(async () => { const a = await acct(B); return a?.state === "connected" && a?.via?.kind !== "relay"; }, "B runs its own login, not the relay", 15_000);
+  assert.ok(!(B.svc as any).proxies.isProxy(ACCT), "no longer a proxy");
+  void wb; await stop(A, B);
+});
+
 test("prompt answers are remembered per device and account: 'Don't allow' sticks, revoking stops sending at once, allowing again resumes, forgetting asks again", async () => {
   const { n: A, w } = await holder("Laptop"); const { n: B } = await mirror("Phone");
   await pairUp(A, B); await hasMirror(B);

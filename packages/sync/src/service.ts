@@ -155,7 +155,7 @@ export class SyncService {
     this.proxies = new Proxies({
       host: this.host, ledger: L, ask: (p, m, a, ms) => this.rpc(p, m, a, ms), push: (peer, f) => this.pushFrame(peer, f), online: (p) => this.sessions.has(p), name: (p) => this.group?.devices[p]?.name ?? "another device",
       changed: () => this.changedDevices(), paired: (p) => !!this.group?.devices[p] && !this.group.devices[p].revoked && p !== this.me.id,
-      accounts: () => this.store.listAccounts().filter((a) => this.modeOf(a.id) !== "none").map((a) => a.id), blocked: (a) => !!this.sharedFrom(a), now: () => this.now(), rate: this.o.relay, idem: this.o.idem, message: (c, i) => this.store.getMessage(c, i),
+      accounts: () => this.store.listAccounts().filter((a) => this.modeOf(a.id) !== "none").map((a) => a.id), blocked: (a) => !!this.sharedFrom(a), ownSession: (a) => hasFiles(join(this.host.accountsDir, a)), now: () => this.now(), rate: this.o.relay, idem: this.o.idem, message: (c, i) => this.store.getMessage(c, i),
     });
     this.proxies.bindPeers(() => [...this.sessions.keys()]);
     this.avatars = new Avatars({ store: this.store, ask: (p, m, a, ms) => this.rpc(p, m, a, ms), peers: () => [...this.sessions.keys()], modeNone: (a) => this.modeOf(a) === "none",
