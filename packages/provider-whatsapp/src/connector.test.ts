@@ -1054,3 +1054,18 @@ test("adding members: added, invited by message when only invitations are accept
     await assert.rejects(c.addMembers!(G, ["abc"]), /not a valid phone number/);
   } finally { done(); }
 });
+
+test("after the session fix, placeholders that gave up are asked for again once, not given up for their age (#117)", () => {
+  const { p, done } = resendSetup();
+  try {
+    p.intake(cipher(G, "gone", CREATOR), true);
+    const s = p.store.find(G, "gone")!; s.m.time = new Date(Date.now() - 10 * 86400_000).toISOString();
+    const e = p.store.data.pending["gone"]!; e.gaveUp = true; e.attempts = 4;
+    delete (p.store.data as any).revivedAfterSessionFix;
+    (p as unknown as { initResend(): void }).initResend();
+    assert.equal(e.gaveUp, false); assert.equal(e.revived, true); assert.equal(e.attempts, 0);
+    assert.equal((p.store.data as any).revivedAfterSessionFix, true);
+    e.gaveUp = true; (p as unknown as { initResend(): void }).initResend();
+    assert.equal(e.gaveUp, true, "only once");
+  } finally { done(); }
+});

@@ -1094,7 +1094,20 @@ class WhatsAppConnector implements Connector {
         s.m.text = WAITING_TEXT; s.m.card = { ...WAITING_CARD };
       }
     }
+    this.reviveOnceAfterSessionFix();
     this.giveUpOld();
+  }
+  /**
+   * Once, after the fix of the session cache (#117): the phone's answers to resend requests could not be decrypted before, so the
+   * placeholders that gave up are asked for again (paced by the queue and its circuit breaker like any other). Not given up for their
+   * age, only after their round of requests.
+   */
+  private reviveOnceAfterSessionFix() {
+    if (this.store.data.revivedAfterSessionFix) return;
+    let n = 0;
+    for (const e of this.resend?.list() ?? []) if (e.gaveUp) { e.gaveUp = false; e.final = false; e.attempts = 0; e.next = Date.now(); e.revived = true; n++; }
+    this.store.data.revivedAfterSessionFix = true; this.store.touch();
+    if (n) dbg(`asking again for ${n} placeholders after the session fix`);
   }
   /** The placeholder says for good that the phone has to be asked (a manual "ask again" can still revive it). */
   private showGaveUp(e: Pending) {
@@ -1114,7 +1127,7 @@ class WhatsAppConnector implements Connector {
   private giveUpOld() {
     const cut = Date.now() - RESEND_MAX_AGE_MS; let n = 0;
     for (const e of this.resend?.list() ?? []) {
-      if (e.gaveUp) continue;
+      if (e.gaveUp || e.revived) continue;
       const s = this.store.find(e.chatId, e.id);
       if (!s || Date.parse(s.m.time) >= cut) continue;
       e.gaveUp = true; e.final = false; this.showGaveUp(e); n++;

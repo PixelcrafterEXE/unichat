@@ -11,6 +11,8 @@ export interface Pending {
   gaveUp?: boolean;
   /** requests Baileys swallowed ("already requested") that were not counted as an attempt */
   skips?: number;
+  /** asked for again once after the session fix (#117): not given up for its age, only after its requests */
+  revived?: boolean;
 }
 export interface Timers { now(): number; set(fn: () => void, ms: number): unknown; clear(h: unknown): void }
 export interface ResendOptions {
