@@ -46,6 +46,8 @@ const STORE_FILE = "unimsg-whatsapp.json";
 /** Text of messages stored by older versions for content we could not map. */
 const PLACEHOLDER = /^(\[(unsupported message[^\]]*|poll|location|contact)\]|Waiting for this message\..*|This message couldn't be decrypted\..*)$/s;
 const WAITING_TEXT = "Waiting for this message. Your phone is being asked to send it again.";
+/** A placeholder older than this is not asked for again (see giveUpOld). */
+export const RESEND_MAX_AGE_MS = 3 * 86400_000;
 const GIVEUP_TEXT = "This message couldn't be decrypted. Open WhatsApp on your phone to read it.";
 const WAITING_CARD = { kind: "other", title: "Waiting for this message", body: "Your phone is being asked to send it again." } as const;
 const GIVEUP_CARD = { kind: "other", title: "Message not decrypted", body: "Open WhatsApp on your phone to read it." } as const;
@@ -131,6 +133,8 @@ const makeLogger = (onError: (msg: string) => void): Logger => {
       const m = libMsg(obj, msg);
       // a failed decrypt is expected after a relink (sessions are rebuilt; the sender retries, the placeholder queue covers the rest): count, don't dump
       const kind = classifyDecryptError(m, ((obj as { err?: unknown } | undefined)?.err as Error | undefined)?.message);
+      // monitoring (core diag.ts): which kind of failure, for own or other people's messages, addressed by number or LID; never content
+      if (kind) { const k = (obj as { key?: { remoteJid?: string; fromMe?: boolean; participant?: string } } | undefined)?.key; try { (globalThis as any).__unimsgDiag?.log("decrypt-fail", { account: "whatsapp", kind, fromMe: !!k?.fromMe, jid: jidForm(k?.remoteJid), participant: k?.participant ? jidForm(k.participant) : undefined }); } catch { /* log only */ } }
       if (kind) { if (TRACE) dbg(`decrypt-fail[${kind}]: ${scrub(m).slice(0, 160)}${errInfo(obj)} jid=${jidForm((obj as { key?: { remoteJid?: string } } | undefined)?.key?.remoteJid)}`); noise.bump(kind); return; }
       if (DEBUG) dbg(`lib error: ${scrub(m)}${errInfo(obj)}`);
       onError(m);
@@ -398,6 +402,7 @@ class WhatsAppConnector implements Connector {
         this.attempt = 0; this.opened = true;
         this.presenceSubscribed.clear(); // WhatsApp forgets subscriptions with the connection
         this.resendSent = 0; this.resendDone = 0; // the resend circuit breaker starts over with each connection
+        this.giveUpOld(); // before the queue is kicked: what is too old is not asked for again
         this.subscribeRecentPresence();
         this.acct("connected");
         void this.afterOpen(sock);
@@ -1057,15 +1062,7 @@ class WhatsAppConnector implements Connector {
       request: (e) => this.requestResend(e),
       canRun: () => !!this.sock && this.opened && !this.stopped && this.peerIdle() && !this.resendTripped(),
       onChange: () => this.store.touch(),
-      onGiveUp: (e) => {
-        dbg("placeholder gave up");
-        const s = this.store.find(e.chatId, e.id);
-        if (!s) { this.resend?.remove(e.id); return; }
-        if (!s.waiting) return;
-        s.m.text = GIVEUP_TEXT; s.m.card = { ...GIVEUP_CARD };
-        this.store.touch();
-        this.emit({ type: "message-update", data: { chatId: e.chatId, messageId: e.id, patch: { text: GIVEUP_TEXT, card: s.m.card } } });
-      },
+      onGiveUp: (e) => this.showGaveUp(e),
     });
     // entries whose message is gone (store trimmed, chat deleted, deleted for everyone) can never be resolved
     for (const [id, e] of Object.entries(this.store.data.pending)) {
@@ -1080,6 +1077,32 @@ class WhatsAppConnector implements Connector {
         s.m.text = WAITING_TEXT; s.m.card = { ...WAITING_CARD };
       }
     }
+    this.giveUpOld();
+  }
+  /** The placeholder says for good that the phone has to be asked (a manual "ask again" can still revive it). */
+  private showGaveUp(e: Pending) {
+    dbg("placeholder gave up");
+    const s = this.store.find(e.chatId, e.id);
+    if (!s) { this.resend?.remove(e.id); return; }
+    if (!s.waiting) return;
+    s.m.text = GIVEUP_TEXT; s.m.card = { ...GIVEUP_CARD };
+    this.store.touch();
+    this.emit({ type: "message-update", data: { chatId: e.chatId, messageId: e.id, patch: { text: GIVEUP_TEXT, card: s.m.card } } });
+  }
+  /**
+   * Placeholders older than RESEND_MAX_AGE_MS give up instead of being asked for again (issue #117). Requests the phone has not answered
+   * for days only trip the circuit breaker (60 requests, < 3 % answered) on every connection, which kept hundreds of own messages at
+   * their 3rd request for ever, starving the newer ones. Run at start and on every new connection.
+   */
+  private giveUpOld() {
+    const cut = Date.now() - RESEND_MAX_AGE_MS; let n = 0;
+    for (const e of this.resend?.list() ?? []) {
+      if (e.gaveUp) continue;
+      const s = this.store.find(e.chatId, e.id);
+      if (!s || Date.parse(s.m.time) >= cut) continue;
+      e.gaveUp = true; e.final = false; this.showGaveUp(e); n++;
+    }
+    if (n) { this.store.touch(); dbg(`placeholders older than ${RESEND_MAX_AGE_MS / 86400_000} days gave up: ${n}`); }
   }
 
   async refreshChat(chatId: string): Promise<string> {

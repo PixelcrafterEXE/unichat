@@ -144,6 +144,7 @@ export class Hub {
     for (const f of factories) this.factories.set(f.name, f);
     mkdirSync(dataDir, { recursive: true, mode: 0o700 });
     this.diag = new DiagLog(dataDir);
+    (globalThis as any).__unimsgDiag ??= this.diag; // connectors without a handle on the Hub log through this (e.g. WhatsApp decrypt failures)
     this.media = new MediaCache(join(dataDir, "media"), opts.dataKey);
     // global search: an in-memory index kept current from every write that goes through this.store (see search.ts)
     this.searchIndex = createSearchIndex(store, opts.search);

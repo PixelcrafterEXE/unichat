@@ -689,10 +689,23 @@ test("old placeholders in the cache are migrated into the queue and get the new 
     const s = p.store.find(G, "old1")!;
     delete s.waiting; delete p.store.data.pending["old1"];
     s.m.text = "Waiting for this message. Open WhatsApp on your phone to let it be delivered.";
+    s.m.time = new Date().toISOString(); // recent: still worth asking for (older ones give up, see the next test)
     (p as unknown as { initResend(): void }).initResend();
     assert.equal(s.waiting, true);
     assert.match(s.m.text, WAIT_RE);
     assert.ok(p.store.data.pending["old1"]);
+  } finally { done(); }
+});
+
+test("a placeholder older than 3 days is not asked for again: it says so for good (#117)", () => {
+  const { p, done } = resendSetup();
+  try {
+    p.intake(cipher(G, "aged", CREATOR), true);
+    const s = p.store.find(G, "aged")!; assert.ok(p.store.data.pending["aged"]);
+    s.m.time = new Date(Date.now() - 4 * 86400_000).toISOString();
+    (p as unknown as { giveUpOld(): void }).giveUpOld();
+    assert.equal(p.store.data.pending["aged"]!.gaveUp, true);
+    assert.match(s.m.text, /couldn't be decrypted/);
   } finally { done(); }
 });
 
