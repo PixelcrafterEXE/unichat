@@ -38,3 +38,24 @@ test("group sender keys: a key stored under the PN form is found under the LID f
   await (s2.set as any)({ "sender-key": { "123@g.us::111::0": Buffer.from("new") } });
   assert.equal((m2.d["123@g.us::491::0"] as Buffer).toString(), "new"); assert.equal(m2.d["123@g.us::111::0"], undefined);
 });
+
+// #117: Baileys' key cache must sit INSIDE the alias wrapper. Cached on top, a session read as "<lid>.0" and as "<pn>.0" were two
+// cached copies of one stored record; each write from one copy overwrote the other's ratchet, and after a restart messages on the
+// other session failed with "No matching sessions found for message" (own messages from the phone, LID device 0, type msg).
+import { makeCacheableSignalKeyStore } from "@whiskeysockets/baileys";
+const silent: any = { level: "silent", child() { return silent; }, trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {} };
+test("the key cache sits inside the aliasing: the LID and PN forms of a session are one record, also cached (#117)", async () => {
+  const { d, store } = mem();
+  const ok = aliasSessions(makeCacheableSignalKeyStore(store as any, silent) as any, () => map);
+  await ok.set({ session: { "222.0": "v1 (from the LID side)" } } as any);
+  assert.equal((await ok.get("session", ["4917.0"]))["4917.0"], "v1 (from the LID side)");
+  await ok.set({ session: { "4917.0": "v2 (from the PN side)" } } as any);
+  assert.equal((await ok.get("session", ["222.0"]))["222.0"], "v2 (from the PN side)", "the LID form sees the newest state");
+  assert.deepEqual(Object.keys(d), ["4917.0"]);
+  // the old order, for contrast: a stale cached copy under the LID form
+  const { store: s2 } = mem();
+  const bad = makeCacheableSignalKeyStore(aliasSessions(s2 as any, () => map), silent);
+  await bad.set({ session: { "222.0": "v1" } } as any); await bad.get("session", ["222.0"]);
+  await bad.set({ session: { "4917.0": "v2" } } as any);
+  assert.equal((await bad.get("session", ["222.0"]))["222.0"], "v1", "cached on top, the LID form keeps a stale copy (the bug)");
+});

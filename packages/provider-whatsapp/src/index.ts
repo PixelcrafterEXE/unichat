@@ -377,7 +377,9 @@ class WhatsAppConnector implements Connector {
     let sockRef: WASocket | undefined;
     const sock0 = () => sockRef;
     const sock = makeWASocket({
-      auth: { creds: state.creds, keys: makeCacheableSignalKeyStore(aliasSessions(state.keys, () => userMap({ lidToPn: this.store.data.lidToPn, own: { pn: this.selfPn, lid: this.selfLid } })), silent) },
+      auth: { creds: state.creds, // the cache INSIDE the aliasing (#117): on top, a session read as "<lid>.<dev>" and as "<pn>.<dev>" were two cached copies of one
+      // stored record, each write overwrote the other's ratchet, and messages on the other session failed ("No matching sessions found")
+      keys: aliasSessions(makeCacheableSignalKeyStore(state.keys, silent), () => userMap({ lidToPn: this.store.data.lidToPn, own: { pn: this.selfPn, lid: this.selfLid } })) },
       ...(version ? { version } : {}),
       // Name shown on the phone's "Linked devices" is browser[0]; browser[1] is the platform type ("Desktop" -> DESKTOP).
       browser: ["UniChat", "Desktop", "1.0.0"],
