@@ -178,7 +178,8 @@ export default function Conversation(p: Props) {
     }
   }, [messages, chat.id, focused, settings.sendReadReceipts, caps, members]);
 
-  const shown = useMemo(() => withThreadLinks(messages, (cid) => (members?.find((c) => c.id === cid) ?? chat).provider), [messages, members, chat]);
+  // a discarded failed send (marked deleted, see discardFailed) is gone from the chat
+  const shown = useMemo(() => withThreadLinks(messages.filter((m) => !(m.fromMe && m.status === "failed" && m.deleted)), (cid) => (members?.find((c) => c.id === cid) ?? chat).provider), [messages, members, chat]);
   // ---- windowed message list: past WIN_MIN messages only the ones near the viewport are in the DOM (heights are measured, unmeasured ones estimated)
   const win = shown.length > WIN_MIN;
   const anchorTop = useRef(0), idxRef = useRef(new Map<string, number>()), anchor = useRef<{ k: string; o: number } | null>(null), selfScroll = useRef(0);
@@ -273,8 +274,14 @@ export default function Conversation(p: Props) {
     edit: (m: Message) => { setEditing(m); setReply(undefined); composerRef.current?.setText(m.text); composerRef.current?.focus(); },
     forward: (m: Message) => setForwarding(m), react,
     pin: (m: Message, pinned: boolean, durationSec?: number) => { core.call("pin", { chatId: m.chatId, messageId: m.id, pinned, ...(durationSec !== undefined ? { durationSec } : {}) }).catch(err); },
-    retry: async (m: Message) => { const f = failedSends.get(m.id); if (!f) return; failedSends.delete(m.id); p.onRemove(m.id); await composerRef.current?.resend(f.payload); },
-    discard: (m: Message) => { failedSends.delete(m.id); p.onRemove(m.id); }, image: setLightbox, select: toggleSel,
+    retry: async (m: Message) => {
+      const f = failedSends.get(m.id);
+      if (f) { failedSends.delete(m.id); p.onRemove(m.id); await composerRef.current?.resend(f.payload); return; }
+      // a failed message from the archive (e.g. one left "sending", #118): its files are not kept, so only the text can go again
+      if (m.attachments?.length) { err(new Error("The files of this message are no longer here. Add them again to send them.")); return; }
+      try { await core.call("discardFailed", { chatId: m.chatId, messageId: m.id }); p.onRemove(m.id); await composerRef.current?.resend({ text: m.text }); } catch (e) { err(e); }
+    },
+    discard: (m: Message) => { const mine = failedSends.delete(m.id); p.onRemove(m.id); if (!mine && !m.id.startsWith("local-")) core.call("discardFailed", { chatId: m.chatId, messageId: m.id }).catch(err); }, image: setLightbox, select: toggleSel,
     handle: async (h: string, own: Chat) => { try { const c = await core.call("startChat", { accountId: own.accountId, handle: h }); p.onOpenChat(c.id); } catch (e) { err(e); } },
     thread: async (m: Message) => {
       // a line saved before threads could be opened: the network is asked which thread it was

@@ -605,6 +605,11 @@ export class Hub {
       }
       case "sendJobNow": return this.sendJobNow(String(p.id));
       case "discardJob": return this.scheduler.discard(String(p.id));
+      case "discardFailed": { // an own message that failed to send (e.g. stale "sending", #118): gone from the chat; only such messages
+        const m = this.store.getMessage(String(p.chatId), String(p.messageId));
+        if (!m || !m.fromMe || m.status !== "failed") throw new Error("Only a message that failed to send can be discarded.");
+        this.store.patchMessage(String(p.chatId), m.id, { deleted: true }); this.emitC("message-update", { chatId: String(p.chatId), messageId: m.id, patch: { deleted: true } }); return;
+      }
       case "jobs": return this.store.listJobs(p?.status).map(jobForUi);
       case "cancelJob": return this.scheduler.cancel(p.id);
     }
@@ -925,7 +930,23 @@ export class Hub {
       // the anchor isn't archived (e.g. a provider-cache message): trust the provider for this page
       try { const l = (await a.conn!.history(native, { limit, beforeMessageId: beforeId })).map((m) => ({ ...m, chatId, accountId: a.info.id })); this.store.putMessages(l); return l; } catch { return page; }
     }
+    page = this.failStaleSending(chatId, page);
     return this.withMarkers(a, chatId, page.map((m) => this.named(a.info.id, m)), limit, beforeTime);
+  }
+
+  /** An own message still "sending" an hour later is not going anywhere (the app was closed or crashed mid-send, issue #118): it becomes
+   *  "failed", so the bubble offers Retry / Discard instead of a spinner forever. Queued sends (pend-q-*, owned by a job) are left alone.
+   *  Checked per chat as it is read: a sweep over the whole archive would itself freeze a phone. */
+  static readonly STALE_SENDING_MS = 3600_000;
+  private failStaleSending(chatId: string, page: Message[]): Message[] {
+    const cut = Date.now() - Hub.STALE_SENDING_MS;
+    return page.map((m) => {
+      if (!m.fromMe || m.status !== "sending" || m.id.startsWith("pend-") || Date.parse(m.time) > cut) return m;
+      try { this.store.patchMessage(chatId, m.id, { status: "failed" }); } catch { /* archive best effort */ }
+      this.emitC("message-update", { chatId, messageId: m.id, patch: { status: "failed" } });
+      this.diag.log("stale-sending", { account: chatId.split(":")[0] });
+      return { ...m, status: "failed" as const };
+    });
   }
 
   private topping = new Map<string, Promise<boolean>>(); // one provider top-up per chat page at a time

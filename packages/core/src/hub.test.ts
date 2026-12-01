@@ -1114,3 +1114,17 @@ test("captcha login prompt: pending until answered, the answer reaches the conne
   assert.equal((await t.call("pendingLogins")).length, 0, "expired captcha prompts are not offered again");
   t.done();
 });
+
+test("an own message still 'sending' an hour later becomes 'failed' when its chat is read (#118); recent ones and queued placeholders stay", async () => {
+  const t = setup(); const id = await linked(t); const chat = `${id}:ann`;
+  const old = new Date(Date.now() - 2 * 3600_000).toISOString(), fresh = new Date(Date.now() - 60_000).toISOString();
+  const mine = (mid: string, time: string): Message => ({ id: mid, chatId: chat, accountId: id, sender: "You", senderId: "me", text: mid, time, fromMe: true, status: "sending" });
+  t.store.putMessages([mine("stuck", old), mine("recent", fresh), mine("pend-q-job1", old)]);
+  const ups: any[] = []; t.hub.subscribe((e, d: any) => { if (e === "message-update") ups.push(d); });
+  const h = await t.call("history", { chatId: chat, limit: 50 });
+  const st = Object.fromEntries(h.filter((m: Message) => m.fromMe).map((m: Message) => [m.id, m.status]));
+  assert.deepEqual(st, { stuck: "failed", recent: "sending", "pend-q-job1": "sending" });
+  assert.equal(t.store.getMessage(chat, "stuck")?.status, "failed", "saved");
+  assert.ok(ups.some((u) => u.messageId === "stuck" && u.patch.status === "failed"), "the UI is told");
+  t.done();
+});
