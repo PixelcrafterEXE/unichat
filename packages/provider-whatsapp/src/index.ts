@@ -7,7 +7,7 @@ import { inflate } from "node:zlib";
 import { promisify } from "node:util";
 import { join } from "node:path";
 import makeWASocket, {
-  ALL_WA_PATCH_NAMES, DisconnectReason, downloadHistory, S_WHATSAPP_NET, getHistoryMsg, processHistoryMessage, downloadContentFromMessage, generateMessageID, fetchLatestBaileysVersion, makeCacheableSignalKeyStore,
+  ALL_WA_PATCH_NAMES, DisconnectReason, downloadHistory, S_WHATSAPP_NET, getHistoryMsg, processHistoryMessage, downloadContentFromMessage, generateMessageID, makeCacheableSignalKeyStore,
   normalizeMessageContent, proto, useMultiFileAuthState,
   type AnyMessageContent, type AuthenticationState, type Chat as WAChat, type Contact as WAContact,
   type GroupMetadata, type UserFacingSocketConfig, type WAMessage, type WAMessageKey, type WASocket,
@@ -30,6 +30,7 @@ import { counterparts, lookupName, mergeAllLids, mergeLid, visibleChatIds } from
 import { applyVote, buildPoll, encryptVote, tryDecryptVote, tryDecryptVoteEx } from "./poll.js";
 import { encryptEventEdit, tryDecryptEventEdit } from "./eventcrypto.js";
 import { aliasSessions, userMap } from "./sessionalias.js";
+import { pickVersion } from "./waversion.js";
 import { ResendQueue, type Pending } from "./resend.js";
 import { buildPrivacy, friendlyWaError, resolvePrivacyChange, validateAbout, validateAvatar, validateName } from "./profile.js";
 import type { PrivacySetting, Profile, ProfilePatch } from "@unimsg/core";
@@ -348,8 +349,11 @@ class WhatsAppConnector implements Connector {
     mkdirSync(this.authDir, { recursive: true, mode: 0o700 });
     const { state, saveCreds } = await useMultiFileAuthState(this.authDir);
     this.auth = state;
-    let version: UserFacingSocketConfig["version"];
-    try { version = (await fetchLatestBaileysVersion()).version; } catch { /* use Baileys' bundled default */ }
+    // the newest of WhatsApp Web's own version, Baileys' published one and the last one that connected (see waversion.ts: an outdated
+    // version is refused with 405 "Connection Failure" at every connect)
+    const picked = await pickVersion(this.store.data.waVersion).catch(() => undefined);
+    const version: UserFacingSocketConfig["version"] = picked?.version;
+    console.log(`[wa] connecting with version ${picked ? `${picked.version.join(".")} (${picked.from})` : "Baileys' bundled default"}`);
     if (this.stopped) return;
 
     let sockRef: WASocket | undefined;
@@ -390,6 +394,7 @@ class WhatsAppConnector implements Connector {
         this.acct("needs-login");
       }
       if (u.connection === "open") {
+        if (version && this.store.data.waVersion?.join(".") !== version.join(".")) { this.store.data.waVersion = [...version] as [number, number, number]; this.store.touch(); } // it connects: the fallback for when the sources can't be read
         this.attempt = 0; this.opened = true;
         this.presenceSubscribed.clear(); // WhatsApp forgets subscriptions with the connection
         this.resendSent = 0; this.resendDone = 0; // the resend circuit breaker starts over with each connection

@@ -23,7 +23,7 @@ const mk = () => {
     async openThread(id: string) { w.calls.push("openThread:" + id); if (!id.startsWith("thread~")) throw new Error("Unknown thread."); (w.threads ??= new Set()).add(id); return { id, accountId: "", provider: "relayfake", kind: "dm", name: "A thread" } as unknown as Chat; },
     async downloadAttachment() { w.calls.push("attachment"); return { data: new Uint8Array([7, 7]), mime: "image/png" }; },
     async avatar() { w.calls.push("avatar"); return { data: new Uint8Array([1]), mime: "image/png" }; },
-    async send(chatId: string, m: { text: string }) { w.calls.push("send"); (w.sentTo ??= []).push(chatId); if (w.gate) await w.gate; w.sent.push(m.text); return { id: "s" + w.sent.length + "-" + w.sent.join("|").length, chatId, sender: "me", senderId: "me", text: m.text, time: new Date().toISOString(), fromMe: true, status: "sent" } as Message; },
+    async send(chatId: string, m: { text: string; attachments?: { data: Uint8Array }[] }) { w.calls.push("send" + (m.attachments?.length ? `:${m.attachments.map((a) => a.data.length).join(",")}` : "")); (w.sentTo ??= []).push(chatId); if (w.gate) await w.gate; w.sent.push(m.text); return { id: "s" + w.sent.length + "-" + w.sent.join("|").length, chatId, sender: "me", senderId: "me", text: m.text, time: new Date().toISOString(), fromMe: true, status: "sent" } as Message; },
     async react(_c: string, id: string, e: string | null) { w.calls.push(`react:${id}:${e}`); }, async edit(_c: string, id: string, t: string) { w.calls.push(`edit:${id}:${t}`); },
     async pin(_c: string, id: string, on: boolean, o?: { durationSec?: number }) { w.calls.push(`pin:${id}:${on}:${o?.durationSec ?? ""}`); (w.pinned ??= new Set())[on ? "add" : "delete"](id); },
     async pins(chatId: string) { w.calls.push("pins"); return [...(w.pinned ?? [])].map((id) => ({ id, chatId, sender: "Anna", senderId: "anna", text: "old hello", time: "2026-01-01T00:00:00Z", fromMe: false, pinned: true })); },
@@ -133,6 +133,16 @@ test("pins through the holder (#110): pinning and unpinning reach the holder's c
   await B.call("pin", { chatId: CHAT, messageId: "h1", pinned: false });
   assert.deepEqual(w.calls.filter((c) => c.startsWith("pin:")), ["pin:h1:true:86400", "pin:h1:false:"]);
   assert.deepEqual(await B.call("pins", { chatId: CHAT }), []);
+  await stop(A, B);
+});
+
+test("several attachments in one message go through the holder (bigger than one frame together)", async () => {
+  const { n: A, w } = await holder("Laptop"); const { n: B } = await mirror("Phone");
+  await pairUp(A, B); await hasMirror(B); await allow(A, B, true);
+  await until(async () => (await acct(B))?.state === "connected" && (await acct(B))?.via?.kind === "relay", "B online via the holder", 15_000);
+  const file = (n: number, i: number) => ({ kind: "image", mime: "image/jpeg", name: `p${i}.jpg`, dataBase64: Buffer.alloc(n, i).toString("base64") });
+  const sent = await B.call("send", { chatId: CHAT, text: "three", attachments: [file(300_000, 1), file(300_000, 2), file(300_000, 3)] });
+  assert.ok(w.calls.includes("send:300000,300000,300000"), JSON.stringify(w.calls)); assert.equal(sent.text, "three");
   await stop(A, B);
 });
 
