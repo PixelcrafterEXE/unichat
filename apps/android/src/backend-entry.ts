@@ -26,8 +26,10 @@ const sockPath: string = process.argv[3] || process.env.UNIMSG_SOCKET || "";
 if (!dataDir || !sockPath) { console.error("[unimsg] UNIMSG_DATA and UNIMSG_SOCKET are required"); process.exit(2); }
 
 // A bug in one account/provider must not take the backend down (stack only: no message content).
-process.on("uncaughtException", (e) => console.error("[unimsg] uncaught exception:", (e as Error)?.stack ?? e));
-process.on("unhandledRejection", (e) => console.error("[unimsg] unhandled rejection:", (e as Error)?.stack ?? e));
+// Both also go to the monitoring event log (diag.ts) once the Hub exists: the first lines of the stack, never content.
+const crashed = (what: string, e: unknown) => { console.error(`[unimsg] ${what}:`, (e as Error)?.stack ?? e); try { hub?.diag.log("crash", { what, error: String((e as Error)?.stack ?? e).split("\n").slice(0, 4).join(" | ") }); } catch { /* not started */ } };
+process.on("uncaughtException", (e) => crashed("uncaught exception", e));
+process.on("unhandledRejection", (e) => crashed("unhandled rejection", e));
 
 // Start-up failures (wrong/lost data key, unreadable database) must END the process with a non-zero code: the global
 // handlers above would otherwise swallow them and leave a backend that is neither running nor reporting an error.
@@ -37,6 +39,7 @@ try {
   engine = (await timed("prepareSqlite", () => prepareSqlite())).engine;
   hub = await timed("startBackend", () => startBackend(dataDir, { appVersion: __UNICHAT_VERSION__, update: { platform: "android" }, deferInit: true })); // deferInit: the socket opens (and $ping answers) while accounts/sync start in the background; hub calls wait for `up` below. updates: the Hub downloads + verifies the APK, the UI hands it to the system installer ($installApk)
 } catch (e) { console.error("[unimsg] backend failed to start:", (e as Error)?.message ?? e); process.exit(3); }
+(globalThis as any).__unimsgDiag = hub.diag; // perflog.ts writes long stalls there
 
 let initDone = false;
 const up = backendReady(hub).then(() => { initDone = true; plog("backend-ready"); });
@@ -118,6 +121,10 @@ async function control(method: string, p: any): Promise<unknown> {
     }
     case "$power": warmFrom({ saver: !!p?.saver, low: !!p?.low }); return {}; // battery saver / low battery: no avatar pre-warming
     case "$flush": flushSqlite(); return {};
+    case "$event": { // something the native side saw that monitoring should know (diag.ts): the WebView renderer lost, ...
+      const kind = String(p?.kind ?? ""); if (!/^[a-z-]{1,40}$/.test(kind)) throw new Error("$event needs a kind");
+      hub?.diag.log(kind, { crashed: p?.crashed === true, detail: typeof p?.detail === "string" ? p.detail : undefined }); return {};
+    }
     case "$shutdown": setImmediate(() => void shutdown()); return {};
     default: throw new Error("unknown control method " + method);
   }

@@ -10,7 +10,7 @@ import { node, pairUp, until, type Node } from "./testkit.js";
 const CAPS = { ...NO_CAPABILITIES, attachments: true, backfill: true, reactions: true, pinMessages: true, pinDurations: [86400, 604800], edits: true, polls: true, profile: { displayName: true, about: true, avatar: true }, privacy: true } as typeof NO_CAPABILITIES;
 const ACCT = "relayfake-1", CHAT = ACCT + ":c1";
 /** a fake messenger: every device that holds the login gets its own world; `calls` records what the REAL connector was asked to do */
-interface World { threads?: Set<string>; pinned?: Set<string>; sentTo?: string[]; prof: { displayName: string; about: string; avatar?: Uint8Array }; priv: Record<string, string>; calls: string[]; sent: string[]; emit?: (e: CoreEvent) => void; gate?: Promise<void> }
+interface World { slowAttach?: number; maxAttach?: number; nowAttach?: number; threads?: Set<string>; pinned?: Set<string>; sentTo?: string[]; prof: { displayName: string; about: string; avatar?: Uint8Array }; priv: Record<string, string>; calls: string[]; sent: string[]; emit?: (e: CoreEvent) => void; gate?: Promise<void> }
 const mk = () => {
   const w: World = { calls: [], sent: [], prof: { displayName: "Real Name", about: "hi" }, priv: { lastSeen: "everyone" } };
   const f: ProviderFactory = { name: "relayfake", displayName: "RelayFake", login: "qr", capabilities: NO_CAPABILITIES, create: () => ({
@@ -21,9 +21,9 @@ const mk = () => {
       if (chatId.startsWith("thread~")) return [{ id: "r1", chatId, sender: "Anna", senderId: "anna", text: "thread start", time: "2026-01-01T00:00:00Z", fromMe: false }, { id: "r2", chatId, sender: "Ben", senderId: "ben", text: "in the thread", time: "2026-01-01T00:01:00Z", fromMe: false }];
       return [{ id: "h1", chatId: "c1", sender: "Anna", senderId: "anna", text: "old hello", time: "2026-01-01T00:00:00Z", fromMe: false }]; },
     async openThread(id: string) { w.calls.push("openThread:" + id); if (!id.startsWith("thread~")) throw new Error("Unknown thread."); (w.threads ??= new Set()).add(id); return { id, accountId: "", provider: "relayfake", kind: "dm", name: "A thread" } as unknown as Chat; },
-    async downloadAttachment() { w.calls.push("attachment"); return { data: new Uint8Array([7, 7]), mime: "image/png" }; },
+    async downloadAttachment() { w.calls.push("attachment"); w.nowAttach = (w.nowAttach ?? 0) + 1; w.maxAttach = Math.max(w.maxAttach ?? 0, w.nowAttach); if (w.slowAttach) await new Promise((r) => setTimeout(r, w.slowAttach)); w.nowAttach--; return { data: new Uint8Array([7, 7]), mime: "image/png" }; },
     async avatar() { w.calls.push("avatar"); return { data: new Uint8Array([1]), mime: "image/png" }; },
-    async send(chatId: string, m: { text: string }) { w.calls.push("send"); (w.sentTo ??= []).push(chatId); if (w.gate) await w.gate; w.sent.push(m.text); return { id: "s" + w.sent.length + "-" + w.sent.join("|").length, chatId, sender: "me", senderId: "me", text: m.text, time: new Date().toISOString(), fromMe: true, status: "sent" } as Message; },
+    async send(chatId: string, m: { text: string; attachments?: { data: Uint8Array }[] }) { w.calls.push("send" + (m.attachments?.length ? `:${m.attachments.map((a) => a.data.length).join(",")}` : "")); (w.sentTo ??= []).push(chatId); if (w.gate) await w.gate; w.sent.push(m.text); return { id: "s" + w.sent.length + "-" + w.sent.join("|").length, chatId, sender: "me", senderId: "me", text: m.text, time: new Date().toISOString(), fromMe: true, status: "sent" } as Message; },
     async react(_c: string, id: string, e: string | null) { w.calls.push(`react:${id}:${e}`); }, async edit(_c: string, id: string, t: string) { w.calls.push(`edit:${id}:${t}`); },
     async pin(_c: string, id: string, on: boolean, o?: { durationSec?: number }) { w.calls.push(`pin:${id}:${on}:${o?.durationSec ?? ""}`); (w.pinned ??= new Set())[on ? "add" : "delete"](id); },
     async pins(chatId: string) { w.calls.push("pins"); return [...(w.pinned ?? [])].map((id) => ({ id, chatId, sender: "Anna", senderId: "anna", text: "old hello", time: "2026-01-01T00:00:00Z", fromMe: false, pinned: true })); },
@@ -134,6 +134,40 @@ test("pins through the holder (#110): pinning and unpinning reach the holder's c
   assert.deepEqual(w.calls.filter((c) => c.startsWith("pin:")), ["pin:h1:true:86400", "pin:h1:false:"]);
   assert.deepEqual(await B.call("pins", { chatId: CHAT }), []);
   await stop(A, B);
+});
+
+test("several attachments in one message go through the holder (bigger than one frame together)", async () => {
+  const { n: A, w } = await holder("Laptop"); const { n: B } = await mirror("Phone");
+  await pairUp(A, B); await hasMirror(B); await allow(A, B, true);
+  await until(async () => (await acct(B))?.state === "connected" && (await acct(B))?.via?.kind === "relay", "B online via the holder", 15_000);
+  const file = (n: number, i: number) => ({ kind: "image", mime: "image/jpeg", name: `p${i}.jpg`, dataBase64: Buffer.alloc(n, i).toString("base64") });
+  const sent = await B.call("send", { chatId: CHAT, text: "three", attachments: [file(300_000, 1), file(300_000, 2), file(300_000, 3)] });
+  assert.ok(w.calls.includes("send:300000,300000,300000"), JSON.stringify(w.calls)); assert.equal(sent.text, "three");
+  await stop(A, B);
+});
+
+test("a chat full of pictures through the holder (#120): 40 downloads at once all arrive, at most 6 in flight, none refused as busy", async () => {
+  const { n: A, w } = await holder("Laptop"); const { n: B } = await mirror("Phone");
+  await pairUp(A, B); await hasMirror(B); await allow(A, B, true);
+  await until(async () => (await acct(B))?.state === "connected" && (await acct(B))?.via?.kind === "relay", "B online via the holder", 15_000);
+  w.slowAttach = 150;
+  const r = await Promise.allSettled(Array.from({ length: 40 }, (_, i) => B.call("attachment", { chatId: CHAT, messageId: "m" + i, attachmentId: "a" + i })));
+  const bad = r.filter((x) => x.status === "rejected").map((x: any) => x.reason?.message);
+  assert.deepEqual(bad, [], "no request refused");
+  assert.ok((w.maxAttach ?? 0) <= 6, `at most 6 at once on the holder (saw ${w.maxAttach})`);
+  await stop(A, B);
+});
+
+test("an account relayed automatically uses this device's own login once it has one (Discord hung at 'Connecting… via <device>')", async () => {
+  const { n: A } = await holder("Laptop"); const { n: B, w: wb } = await mirror("Phone");
+  await pairUp(A, B); await hasMirror(B); await allow(A, B, true);
+  await until(async () => (await acct(B))?.via?.kind === "relay", "B uses it through the holder", 15_000);
+  // a login of its own arrives here (e.g. a copied session)
+  mkdirSync(join(B.dir, "accounts", ACCT), { recursive: true }); writeFileSync(join(B.dir, "accounts", ACCT, "session.secret"), "OWN-SESSION");
+  await (B.svc as any).proxies.reconcile();
+  await until(async () => { const a = await acct(B); return a?.state === "connected" && a?.via?.kind !== "relay"; }, "B runs its own login, not the relay", 15_000);
+  assert.ok(!(B.svc as any).proxies.isProxy(ACCT), "no longer a proxy");
+  void wb; await stop(A, B);
 });
 
 test("prompt answers are remembered per device and account: 'Don't allow' sticks, revoking stops sending at once, allowing again resumes, forgetting asks again", async () => {

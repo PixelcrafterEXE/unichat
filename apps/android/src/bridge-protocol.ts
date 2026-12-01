@@ -3,7 +3,7 @@
 // object per line, UTF-8. JSON.stringify never emits a raw newline, so a line is always one frame.
 //
 //   native -> node   {"id":N,"method":"snapshot","params":{...}}      a Hub call (the UI's UnimsgNative.call, forwarded verbatim)
-//                    ids < 0 are used by the native side for its own control calls ($foreground, $config, $ping, $network, $power, $flush, $shutdown)
+//                    ids < 0 are used by the native side for its own control calls ($foreground, $config, $ping, $network, $power, $flush, $event, $shutdown)
 //   node -> native   {"id":N,"result":...}  |  {"id":N,"error":"message"}
 //                    {"event":"message","data":{...}}                 a Hub event (forwarded to the UI as is)
 //                    {"ctl":"ready","protocol":1,"node":"v18...","sqlite":"sqljs"}   the backend is up (never forwarded to the UI)
@@ -34,6 +34,7 @@
 //                                  battery saver on / Android reported a low battery (PowerMonitor.java). Together with $network metered it decides
 //                                  `setAvatarWarmPaused` (see warm-pause.ts). Both are re-sent whenever the native side reconnects to the backend.
 //   $flush {}                      flush the sql.js database to disk (call when the app goes to the background)
+//   $event {kind, crashed?, detail?}  something native for the monitoring event log (core diag.ts), e.g. kind "renderer-gone"
 //   $shutdown {}                   hub.shutdown(), flush, then exit(0)
 //
 // NATIVE-ONLY methods (answered by NodeBridge.java for requests coming from the UI; they never reach Node):

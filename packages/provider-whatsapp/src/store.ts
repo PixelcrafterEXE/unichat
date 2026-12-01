@@ -71,6 +71,10 @@ export interface StoreData {
   /** epoch ms of the last QR/new-login; initial history is only expected shortly after. */
   linkedAt?: number;
   lidToPn: Record<string, string>;
+  /** the WhatsApp Web version the last successful connection used (waversion.ts) */
+  waVersion?: [number, number, number];
+  /** the given-up placeholders were asked for once more after the session fix (#117) */
+  revivedAfterSessionFix?: boolean;
   spaces: Record<string, string>; // community jid -> name
   msgs: Record<string, StoredMsg[]>; // ascending by ts
 }

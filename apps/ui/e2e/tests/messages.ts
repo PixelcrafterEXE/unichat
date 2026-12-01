@@ -106,6 +106,14 @@ export default [
     await t.not("original text is gone", `__e2e.msg("Yes! 10am at the station")`);
   }),
 
+  test("media that failed while the phone was offline loads by itself once an account is back (#120)", async (t) => {
+    await t.open("&chat=wa-1:anna");
+    await t.waitFor(`/Could not load/.test(document.querySelector('.messages').innerText)`, { desc: "the voice message failed" });
+    await t.ev(`(()=>{ globalThis.__attachOffline = false; __mockEmit("account", { id: "wa-1", state: "connected" }); })()`);
+    await t.ok("loaded without a tap", `!/Could not load/.test(document.querySelector('.messages').innerText)`, { timeout: 5000 });
+    await t.ok("pictures are real now, not only thumbnails", `[...document.querySelectorAll('.messages .imgwrap img')].some(i=>i.src.startsWith('blob:'))`, { timeout: 5000 });
+  }, { init: "globalThis.__attachOffline = true" }),
+
   test("attachments, locations and contact cards render in a chat", async (t) => {
     await t.open("&chat=wa-1:anna");
     await t.ok("image attachments load (blob urls)", `[...document.querySelectorAll('.messages .imgwrap img')].some(i=>i.src.startsWith('blob:')||i.src.startsWith('data:'))`, { timeout: 8000 });

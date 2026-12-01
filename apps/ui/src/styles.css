@@ -719,7 +719,7 @@ html:not(.bubbles) .mfoot time, html:not(.bubbles) .mfoot .netbadge { display: n
 .dtsec select { width: 100%; min-height: 38px; appearance: none; -webkit-appearance: none; padding: 8px 34px 8px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg3) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%238b8b94' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") no-repeat right 12px center; color: var(--fg); cursor: pointer; }
 .dtsec select:hover:not(:disabled) { border-color: var(--muted); } .dtsec select:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .dtsec .hint { font-size: 12px; margin: 6px 2px 0; }
-.sysmsg.k-info span { width: fit-content; border-radius: 999px; } /* the kind is a k- class: a bare "info" also matched the sidebar's .info rules (background, border, column layout: #107) */
+.sysmsg.k-info span { width: fit-content; border-radius: 16px; } /* not 999px: a notice that wraps became an oval and its corners cut into the text */ /* the kind is a k- class: a bare "info" also matched the sidebar's .info rules (background, border, column layout: #107) */
 .msg.sending{opacity:.7} /* not .pend: that is the composer's file chip (max-width 220px), which squeezed the bubble */
 
 /* captcha prompt (provider human check, hCaptcha widget or e2e stub) */

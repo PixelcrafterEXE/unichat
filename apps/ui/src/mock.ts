@@ -538,7 +538,7 @@ export function mockTransport() {
           return membersOf(p.chatId); }
         // Android share sheet (issue #82): the fake backend only records what the UI handed over
         case "$share": (globalThis as any).__lastShare = p; return { started: true };
-        case "attachment": { const f = files.get(`${p.messageId}|${p.attachmentId}`) ?? (BIG ? BIG_FILE : undefined); if (!f) throw new Error("attachment expired"); return { dataBase64: f.b64, mime: f.mime, name: f.name }; }
+        case "attachment": { if ((globalThis as any).__attachOffline) throw new Error("MSPhone is offline, so you can't do that now: this account is read-only until it is back."); const f = files.get(`${p.messageId}|${p.attachmentId}`) ?? (BIG ? BIG_FILE : undefined); if (!f) throw new Error("attachment expired"); return { dataBase64: f.b64, mime: f.mime, name: f.name }; }
         case "send": {
           { const slow = Number((globalThis as any).__mockSlowSend) || 0; if (slow) await new Promise((r) => setTimeout(r, slow)); } // e2e hook: a slow backend answer
           ((globalThis as any).__mockSendLog ??= []).push(JSON.parse(JSON.stringify({ chatId: p.chatId, text: p.text, clientId: p.clientId })));

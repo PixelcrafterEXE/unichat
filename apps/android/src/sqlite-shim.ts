@@ -21,6 +21,8 @@ interface Statement { all(...p: SqlValue[]): unknown[]; get(...p: SqlValue[]): u
 interface Engine { exec(sql: string): void; prepare(sql: string): Statement; close(): void; flush?(): void; }
 
 const FLUSH_MS = Number(process.env.UNIMSG_SQLJS_FLUSH_MS ?? 1500);
+/** How long to wait after a change before the next save, from what the last one cost (see touch()). */
+export const saveDelay = (lastCostMs: number) => Math.min(300_000, Math.max(FLUSH_MS, lastCostMs * 100));
 const req = createRequire(import.meta.url);
 let sqlJs: any;
 const openSqlJs = new Set<SqlJsEngine>();
@@ -96,15 +98,16 @@ class SqlJsEngine implements Engine {
   /**
    * Saving a sql.js image means export() (a synchronous copy of the whole database, ~0.6 s per 160 MB, ~2x RAM while it lives) + writing it.
    * So saves are rare and cheap for the event loop:
-   *  - the delay after a change adapts to the cost of the last save (>= 12x its duration, 1.5 s .. 2 min): a big archive that is being
-   *    written to continuously (sync apply, import) is saved every ~30 s instead of every 1.5 s, which kept the single thread busy forever;
+   *  - the delay after a change adapts to the cost of the last save (100x its duration, 1.5 s .. 5 min). At 20x a phone with a 205 MB
+   *    archive and a 114 MB sync ledger froze for 1-3.5 s every ~25 s per database, which also broke sync connections to the PC
+   *    (issue #120); a small database still saves within seconds;
    *  - the file write + fsync runs on the thread pool in pieces (writeImageAsync), only export() blocks;
    *  - never while a BEGIN is open (export() would end it); a hard kill loses at most the delay of changes (sync re-fetches them);
    *  - flushSqlite() (background / low memory / shutdown) still saves at once and synchronously.
    */
   private touch() {
     this.dirty = true; if (this.timer) return;
-    const delay = Math.min(120_000, Math.max(FLUSH_MS, this.lastCost * 20));
+    const delay = saveDelay(this.lastCost);
     this.timer = setTimeout(() => { this.timer = undefined; this.save(); }, delay); this.timer.unref();
   }
   private lastCost = 0; private gen = 0; private saving = false;
@@ -118,7 +121,7 @@ class SqlJsEngine implements Engine {
     this.dirty = false;
     const t1 = Date.now(), done = (kind: string, extra: Record<string, unknown>) => {
       this.lastCost = Date.now() - t0;
-      plog(kind, { file: basename(this.file), bytes: data.length, exportMs: t1 - t0, ...extra, totalMs: this.lastCost, sinceLastS: this.lastFlush ? ((t0 - this.lastFlush) / 1000).toFixed(1) : "-", nextInS: (Math.min(120_000, Math.max(FLUSH_MS, this.lastCost * 20)) / 1000).toFixed(1) });
+      plog(kind, { file: basename(this.file), bytes: data.length, exportMs: t1 - t0, ...extra, totalMs: this.lastCost, sinceLastS: this.lastFlush ? ((t0 - this.lastFlush) / 1000).toFixed(1) : "-", nextInS: (saveDelay(this.lastCost) / 1000).toFixed(1) });
       this.lastFlush = t0;
     };
     try {

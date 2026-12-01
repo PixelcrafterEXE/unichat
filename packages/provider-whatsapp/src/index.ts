@@ -7,7 +7,7 @@ import { inflate } from "node:zlib";
 import { promisify } from "node:util";
 import { join } from "node:path";
 import makeWASocket, {
-  ALL_WA_PATCH_NAMES, DisconnectReason, downloadHistory, S_WHATSAPP_NET, getHistoryMsg, processHistoryMessage, downloadContentFromMessage, generateMessageID, fetchLatestBaileysVersion, makeCacheableSignalKeyStore,
+  ALL_WA_PATCH_NAMES, DisconnectReason, downloadHistory, S_WHATSAPP_NET, getHistoryMsg, processHistoryMessage, downloadContentFromMessage, generateMessageID, makeCacheableSignalKeyStore,
   normalizeMessageContent, proto, useMultiFileAuthState,
   type AnyMessageContent, type AuthenticationState, type Chat as WAChat, type Contact as WAContact,
   type GroupMetadata, type UserFacingSocketConfig, type WAMessage, type WAMessageKey, type WASocket,
@@ -30,6 +30,7 @@ import { counterparts, lookupName, mergeAllLids, mergeLid, visibleChatIds } from
 import { applyVote, buildPoll, encryptVote, tryDecryptVote, tryDecryptVoteEx } from "./poll.js";
 import { encryptEventEdit, tryDecryptEventEdit } from "./eventcrypto.js";
 import { aliasSessions, userMap } from "./sessionalias.js";
+import { pickVersion } from "./waversion.js";
 import { ResendQueue, type Pending } from "./resend.js";
 import { buildPrivacy, friendlyWaError, resolvePrivacyChange, validateAbout, validateAvatar, validateName } from "./profile.js";
 import type { PrivacySetting, Profile, ProfilePatch } from "@unimsg/core";
@@ -45,6 +46,8 @@ const STORE_FILE = "unimsg-whatsapp.json";
 /** Text of messages stored by older versions for content we could not map. */
 const PLACEHOLDER = /^(\[(unsupported message[^\]]*|poll|location|contact)\]|Waiting for this message\..*|This message couldn't be decrypted\..*)$/s;
 const WAITING_TEXT = "Waiting for this message. Your phone is being asked to send it again.";
+/** A placeholder older than this is not asked for again (see giveUpOld). */
+export const RESEND_MAX_AGE_MS = 3 * 86400_000;
 const GIVEUP_TEXT = "This message couldn't be decrypted. Open WhatsApp on your phone to read it.";
 const WAITING_CARD = { kind: "other", title: "Waiting for this message", body: "Your phone is being asked to send it again." } as const;
 const GIVEUP_CARD = { kind: "other", title: "Message not decrypted", body: "Open WhatsApp on your phone to read it." } as const;
@@ -107,6 +110,19 @@ const errInfo = (obj: unknown): string => {
 };
 /** Library logger: silent unless UNIMSG_DEBUG=1, but always reports errors to `onError` (static message text only). */
 const noise = new NoiseCounter();
+/**
+ * The envelope of recent incoming messages, by message id: which device sent it (number or LID address, device number) and how it
+ * was encrypted (msg / pkmsg / skmsg). Baileys logs a failed decrypt with the message key only; this says WHO and HOW (issue #117).
+ * Never content or numbers. At most 500 entries.
+ */
+const STANZAS = new Map<string, { form: "pn" | "lid" | "?"; dev: number; enc: string }>();
+export function noteStanza(n: { attrs?: Record<string, string>; content?: unknown }) {
+  const a = n?.attrs; if (!a?.id) return;
+  const from = a.participant || a.from || "", m = /^[^:@]+(?::(\d+))?@/.exec(from);
+  const enc = Array.isArray(n.content) ? (n.content as { tag?: string; attrs?: Record<string, string> }[]).filter((c) => c?.tag === "enc").map((c) => c.attrs?.type ?? "?").join(",") : "";
+  STANZAS.set(a.id, { form: from.includes("@lid") ? "lid" : from.includes("@s.whatsapp.net") ? "pn" : "?", dev: m?.[1] ? Number(m[1]) : 0, enc });
+  if (STANZAS.size > 500) STANZAS.delete(STANZAS.keys().next().value!);
+}
 const TRACE = process.env.UNICHAT_STANZA_TRACE === "1"; // TEMPORARY diagnostics for the poll problem: structure of poll stanzas / receipts, no content
 const trace = (obj: unknown, msg?: string) => {
   const x = (obj as { xml?: string } | undefined)?.xml; if (!x) return;
@@ -130,6 +146,9 @@ const makeLogger = (onError: (msg: string) => void): Logger => {
       const m = libMsg(obj, msg);
       // a failed decrypt is expected after a relink (sessions are rebuilt; the sender retries, the placeholder queue covers the rest): count, don't dump
       const kind = classifyDecryptError(m, ((obj as { err?: unknown } | undefined)?.err as Error | undefined)?.message);
+      // monitoring (core diag.ts): which kind of failure, for own or other people's messages, addressed by number or LID; never content
+      if (kind) { const k = (obj as { key?: { id?: string; remoteJid?: string; fromMe?: boolean; participant?: string } } | undefined)?.key, st = k?.id ? STANZAS.get(k.id) : undefined;
+        try { (globalThis as any).__unimsgDiag?.log("decrypt-fail", { account: "whatsapp", failure: kind, fromMe: !!k?.fromMe, jid: jidForm(k?.remoteJid), participant: k?.participant ? jidForm(k.participant) : undefined, senderForm: st?.form, senderDevice: st?.dev, enc: st?.enc, error: String(((obj as { err?: { message?: string } } | undefined)?.err?.message) ?? "").replace(/\d{5,}/g, "#").slice(0, 80) }); } catch { /* log only */ } }
       if (kind) { if (TRACE) dbg(`decrypt-fail[${kind}]: ${scrub(m).slice(0, 160)}${errInfo(obj)} jid=${jidForm((obj as { key?: { remoteJid?: string } } | undefined)?.key?.remoteJid)}`); noise.bump(kind); return; }
       if (DEBUG) dbg(`lib error: ${scrub(m)}${errInfo(obj)}`);
       onError(m);
@@ -348,14 +367,19 @@ class WhatsAppConnector implements Connector {
     mkdirSync(this.authDir, { recursive: true, mode: 0o700 });
     const { state, saveCreds } = await useMultiFileAuthState(this.authDir);
     this.auth = state;
-    let version: UserFacingSocketConfig["version"];
-    try { version = (await fetchLatestBaileysVersion()).version; } catch { /* use Baileys' bundled default */ }
+    // the newest of WhatsApp Web's own version, Baileys' published one and the last one that connected (see waversion.ts: an outdated
+    // version is refused with 405 "Connection Failure" at every connect)
+    const picked = await pickVersion(this.store.data.waVersion).catch(() => undefined);
+    const version: UserFacingSocketConfig["version"] = picked?.version;
+    console.log(`[wa] connecting with version ${picked ? `${picked.version.join(".")} (${picked.from})` : "Baileys' bundled default"}`);
     if (this.stopped) return;
 
     let sockRef: WASocket | undefined;
     const sock0 = () => sockRef;
     const sock = makeWASocket({
-      auth: { creds: state.creds, keys: makeCacheableSignalKeyStore(aliasSessions(state.keys, () => userMap({ lidToPn: this.store.data.lidToPn, own: { pn: this.selfPn, lid: this.selfLid } })), silent) },
+      auth: { creds: state.creds, // the cache INSIDE the aliasing (#117): on top, a session read as "<lid>.<dev>" and as "<pn>.<dev>" were two cached copies of one
+      // stored record, each write overwrote the other's ratchet, and messages on the other session failed ("No matching sessions found")
+      keys: aliasSessions(makeCacheableSignalKeyStore(state.keys, silent), () => userMap({ lidToPn: this.store.data.lidToPn, own: { pn: this.selfPn, lid: this.selfLid } })) },
       ...(version ? { version } : {}),
       // Name shown on the phone's "Linked devices" is browser[0]; browser[1] is the platform type ("Desktop" -> DESKTOP).
       browser: ["UniChat", "Desktop", "1.0.0"],
@@ -374,6 +398,7 @@ class WhatsAppConnector implements Connector {
       cachedGroupMetadata: async (jid) => this.groups.get(jid),
     });
     sockRef = sock;
+    sock.ws.on("CB:message", (n: unknown) => { try { noteStanza(n as never); } catch { /* diagnostics only */ } }); // who sent it, how encrypted (#117)
     this.sock = sock;
     this.opened = false;
     this.acct(state.creds.registered || state.creds.me ? "connecting" : "needs-login");
@@ -390,9 +415,11 @@ class WhatsAppConnector implements Connector {
         this.acct("needs-login");
       }
       if (u.connection === "open") {
+        if (version && this.store.data.waVersion?.join(".") !== version.join(".")) { this.store.data.waVersion = [...version] as [number, number, number]; this.store.touch(); } // it connects: the fallback for when the sources can't be read
         this.attempt = 0; this.opened = true;
         this.presenceSubscribed.clear(); // WhatsApp forgets subscriptions with the connection
         this.resendSent = 0; this.resendDone = 0; // the resend circuit breaker starts over with each connection
+        this.giveUpOld(); // before the queue is kicked: what is too old is not asked for again
         this.subscribeRecentPresence();
         this.acct("connected");
         void this.afterOpen(sock);
@@ -1052,15 +1079,7 @@ class WhatsAppConnector implements Connector {
       request: (e) => this.requestResend(e),
       canRun: () => !!this.sock && this.opened && !this.stopped && this.peerIdle() && !this.resendTripped(),
       onChange: () => this.store.touch(),
-      onGiveUp: (e) => {
-        dbg("placeholder gave up");
-        const s = this.store.find(e.chatId, e.id);
-        if (!s) { this.resend?.remove(e.id); return; }
-        if (!s.waiting) return;
-        s.m.text = GIVEUP_TEXT; s.m.card = { ...GIVEUP_CARD };
-        this.store.touch();
-        this.emit({ type: "message-update", data: { chatId: e.chatId, messageId: e.id, patch: { text: GIVEUP_TEXT, card: s.m.card } } });
-      },
+      onGiveUp: (e) => this.showGaveUp(e),
     });
     // entries whose message is gone (store trimmed, chat deleted, deleted for everyone) can never be resolved
     for (const [id, e] of Object.entries(this.store.data.pending)) {
@@ -1075,6 +1094,45 @@ class WhatsAppConnector implements Connector {
         s.m.text = WAITING_TEXT; s.m.card = { ...WAITING_CARD };
       }
     }
+    this.reviveOnceAfterSessionFix();
+    this.giveUpOld();
+  }
+  /**
+   * Once, after the fix of the session cache (#117): the phone's answers to resend requests could not be decrypted before, so the
+   * placeholders that gave up are asked for again (paced by the queue and its circuit breaker like any other). Not given up for their
+   * age, only after their round of requests.
+   */
+  private reviveOnceAfterSessionFix() {
+    if (this.store.data.revivedAfterSessionFix) return;
+    let n = 0;
+    for (const e of this.resend?.list() ?? []) if (e.gaveUp) { e.gaveUp = false; e.final = false; e.attempts = 0; e.next = Date.now(); e.revived = true; n++; }
+    this.store.data.revivedAfterSessionFix = true; this.store.touch();
+    if (n) dbg(`asking again for ${n} placeholders after the session fix`);
+  }
+  /** The placeholder says for good that the phone has to be asked (a manual "ask again" can still revive it). */
+  private showGaveUp(e: Pending) {
+    dbg("placeholder gave up");
+    const s = this.store.find(e.chatId, e.id);
+    if (!s) { this.resend?.remove(e.id); return; }
+    if (!s.waiting) return;
+    s.m.text = GIVEUP_TEXT; s.m.card = { ...GIVEUP_CARD };
+    this.store.touch();
+    this.emit({ type: "message-update", data: { chatId: e.chatId, messageId: e.id, patch: { text: GIVEUP_TEXT, card: s.m.card } } });
+  }
+  /**
+   * Placeholders older than RESEND_MAX_AGE_MS give up instead of being asked for again (issue #117). Requests the phone has not answered
+   * for days only trip the circuit breaker (60 requests, < 3 % answered) on every connection, which kept hundreds of own messages at
+   * their 3rd request for ever, starving the newer ones. Run at start and on every new connection.
+   */
+  private giveUpOld() {
+    const cut = Date.now() - RESEND_MAX_AGE_MS; let n = 0;
+    for (const e of this.resend?.list() ?? []) {
+      if (e.gaveUp || e.revived) continue;
+      const s = this.store.find(e.chatId, e.id);
+      if (!s || Date.parse(s.m.time) >= cut) continue;
+      e.gaveUp = true; e.final = false; this.showGaveUp(e); n++;
+    }
+    if (n) { this.store.touch(); dbg(`placeholders older than ${RESEND_MAX_AGE_MS / 86400_000} days gave up: ${n}`); }
   }
 
   async refreshChat(chatId: string): Promise<string> {

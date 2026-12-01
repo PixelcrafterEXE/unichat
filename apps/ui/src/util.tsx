@@ -340,6 +340,12 @@ export function loadAttachment(chatId: string, messageId: string, attachmentId: 
   }
   return p;
 }
+/** Pictures that failed (e.g. the phone that holds the account was offline) try again once an account is back (issue #120). */
+const revivers = new Set<() => void>(); let revivalHooked = false;
+function onAccountBack(f: () => void) {
+  if (!revivalHooked) { revivalHooked = true; core.on((ev: string, d: any) => { if (ev === "account" && d?.state === "connected") for (const r of [...revivers]) r(); }); }
+  revivers.add(f); return () => { revivers.delete(f); };
+}
 export function useAttachment(chatId: string, messageId: string, a: Attachment, eager: boolean) {
   const [r, setR] = useState<{ url: string; mime: string; name?: string }>();
   const [err, setErr] = useState(false);
@@ -347,6 +353,7 @@ export function useAttachment(chatId: string, messageId: string, a: Attachment, 
   // a retry that works clears the failure (it used to stay "not available" even after the picture arrived)
   const get = (urgent: boolean) => { setLoading(true); return loadAttachment(chatId, messageId, a.id, urgent).then((x) => { setR(x); setErr(false); setLoading(false); return x; }, () => { setErr(true); setLoading(false); return undefined; }); };
   useEffect(() => { if (eager) void get(false); }, [chatId, messageId, a.id, eager]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => (err && eager ? onAccountBack(() => void get(false)) : undefined), [err, eager, chatId, messageId, a.id]); // eslint-disable-line react-hooks/exhaustive-deps
   return { r, err, loading, load: () => get(true) };
 }
 

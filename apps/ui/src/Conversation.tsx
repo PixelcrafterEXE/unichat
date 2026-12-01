@@ -6,6 +6,7 @@ import { measureMedia, isGif } from "./measure";
 import { placeholderOf } from "../../../packages/core/src/placeholder";
 import { hasMarkup } from "./markup";
 import { withThreadLinks } from "./threadlinks";
+import { placeholderNotice, withOldWaitingGivenUp } from "./waiting";
 import { RichText } from "./RichText";
 import { copyText, downloadText, icsOf, vcardOf, Avatar, CustomEmoji, Linkified, ProviderIcon, QUICK, isCoarse, sq, useLongPress, Ticks, color, core, dayLabel, fmtBytes, fmtDateTime, fmtTime, kindOf, loadAttachment, toBase64, useAttachment, useNearView, type Settings } from "./util";
 import { MoreHorizontal, Camera, Check, ChevronDown, Calendar, Clock3, Phone, ShoppingBag, List as ListIcon, CreditCard, ExternalLink, Users as UsersIcon, MousePointerClick, FileQuestion, BarChart3, CheckCircle2, Circle, CheckSquare, Square, Info, LogOut, MessageSquareWarning, RotateCcw, ArrowDown, AlertCircle, Ban, Copy, Download, FileText, Forward, ImageIcon, MapPin, Mic, Paperclip, Pencil, Play, Plus, Reply, SendHorizontal, Smile, SmilePlus, Trash2, User, X } from "./icons";
@@ -178,7 +179,9 @@ export default function Conversation(p: Props) {
     }
   }, [messages, chat.id, focused, settings.sendReadReceipts, caps, members]);
 
-  const shown = useMemo(() => withThreadLinks(messages, (cid) => (members?.find((c) => c.id === cid) ?? chat).provider), [messages, members, chat]);
+  // a discarded failed send (marked deleted, see discardFailed) is gone from the chat
+  const shown = useMemo(() => { const prov = (cid: string) => (members?.find((c) => c.id === cid) ?? chat).provider;
+    return withOldWaitingGivenUp(withThreadLinks(messages.filter((m) => !(m.fromMe && m.status === "failed" && m.deleted)), prov), prov); }, [messages, members, chat]);
   // ---- windowed message list: past WIN_MIN messages only the ones near the viewport are in the DOM (heights are measured, unmeasured ones estimated)
   const win = shown.length > WIN_MIN;
   const anchorTop = useRef(0), idxRef = useRef(new Map<string, number>()), anchor = useRef<{ k: string; o: number } | null>(null), selfScroll = useRef(0);
@@ -273,8 +276,14 @@ export default function Conversation(p: Props) {
     edit: (m: Message) => { setEditing(m); setReply(undefined); composerRef.current?.setText(m.text); composerRef.current?.focus(); },
     forward: (m: Message) => setForwarding(m), react,
     pin: (m: Message, pinned: boolean, durationSec?: number) => { core.call("pin", { chatId: m.chatId, messageId: m.id, pinned, ...(durationSec !== undefined ? { durationSec } : {}) }).catch(err); },
-    retry: async (m: Message) => { const f = failedSends.get(m.id); if (!f) return; failedSends.delete(m.id); p.onRemove(m.id); await composerRef.current?.resend(f.payload); },
-    discard: (m: Message) => { failedSends.delete(m.id); p.onRemove(m.id); }, image: setLightbox, select: toggleSel,
+    retry: async (m: Message) => {
+      const f = failedSends.get(m.id);
+      if (f) { failedSends.delete(m.id); p.onRemove(m.id); await composerRef.current?.resend(f.payload); return; }
+      // a failed message from the archive (e.g. one left "sending", #118): its files are not kept, so only the text can go again
+      if (m.attachments?.length) { err(new Error("The files of this message are no longer here. Add them again to send them.")); return; }
+      try { await core.call("discardFailed", { chatId: m.chatId, messageId: m.id }); p.onRemove(m.id); await composerRef.current?.resend({ text: m.text }); } catch (e) { err(e); }
+    },
+    discard: (m: Message) => { const mine = failedSends.delete(m.id); p.onRemove(m.id); if (!mine && !m.id.startsWith("local-")) core.call("discardFailed", { chatId: m.chatId, messageId: m.id }).catch(err); }, image: setLightbox, select: toggleSel,
     handle: async (h: string, own: Chat) => { try { const c = await core.call("startChat", { accountId: own.accountId, handle: h }); p.onOpenChat(c.id); } catch (e) { err(e); } },
     thread: async (m: Message) => {
       // a line saved before threads could be opened: the network is asked which thread it was
@@ -288,6 +297,8 @@ export default function Conversation(p: Props) {
   const nets = useMemo(() => new Map((members ?? []).map((c) => [c.id, netOf(c, p.providers, p.accounts)])), [members, p.providers, p.accounts]);
   const renderMsg = (m: Message, i: number) => {
           const mkey = merged ? m.chatId + "|" + m.id : m.id; // native ids can repeat across member chats
+          { const ph = placeholderNotice(m, (cid) => memberOf(cid).provider); // an undecryptable WhatsApp message: a notice, not a bubble from the sender
+            if (ph) return <div key={mkey} data-k={mkey} data-placeholder><SystemRow m={{ ...m, text: ph, system: { kind: "info" } }} /></div>; }
           if (m.system) return <div key={mkey} data-k={mkey}><SystemRow m={m} onThread={m.thread || (memberOf(m.chatId).provider === "discord" && / started a thread/.test(m.text)) ? () => cb.thread(m) : undefined} /></div>;
           const prev = shown[i - 1];
           const newDay = !prev || new Date(prev.time).toDateString() !== new Date(m.time).toDateString();
@@ -877,7 +888,7 @@ function PollCard({ m, canVote }: { m: Message; canVote: boolean }) {
 
 /** Timeline marker: the account was linked / signed out / unlinked here (possible gap in history). */
 function SystemRow({ m, onThread }: { m: Message; onThread?: () => void }) {
-  return <div className={"sysmsg k-" + (m.system?.kind ?? "note")} role="note" data-kind={m.system?.kind}><span>{m.system?.kind === "info" && /disappearing messages/i.test(m.text) ? <Timer size={13} data-timer-note /> : m.system?.kind === "linked" || m.system?.kind === "info" ? <Info size={13} /> : <LogOut size={13} />} {m.text}{onThread && <button className="linkbtn threadlink" data-open-thread onClick={onThread}><MessagesSquare size={12} /> Open thread</button>}<time>{new Date(m.time).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}</time></span></div>;
+  return <div className={"sysmsg k-" + (m.system?.kind ?? "note")} role="note" data-kind={m.system?.kind}><span>{m.system?.kind === "info" && /disappearing messages/i.test(m.text) ? <Timer size={13} data-timer-note /> : m.system?.kind === "linked" || m.system?.kind === "info" ? null : <LogOut size={13} />} {m.text}{onThread && <button className="linkbtn threadlink" data-open-thread onClick={onThread}><MessagesSquare size={12} /> Open thread</button>}<time>{new Date(m.time).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}</time></span></div>;
 }
 
 /** Right-click menu for a message (replaces the browser's own menu; selected text still gets "Copy selection"). */

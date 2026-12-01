@@ -43,6 +43,8 @@ export interface ProxyDeps {
   accounts(): string[];
   /** the account came from another device (credentials adopted / history copy): never offered, relayed or served onward from here */
   blocked?(acct: string): boolean;
+  /** this device has its own session files for the account (a login of its own, e.g. a copied one): it must not be relayed */
+  ownSession?(acct: string): boolean;
   now?(): number;
   rate?: { max: number; ms: number };
   idem?: { ttlMs: number; max: number };
@@ -333,7 +335,7 @@ export class Proxies {
     this.offers = {}; this.d.ledger.kvSet("relayOffers", this.offers); this.annotate(); this.d.changed();
   }
   /** After the Hub started: re-attach the proxies we had, then look for accounts that can be relayed now. */
-  async restore() { for (const acct of Object.keys(this.using)) { try { if (!this.links.has(acct)) await this.attach(acct); } catch { /* account vanished: the entry stays, status shows it */ } } this.reconcile(); }
+  async restore() { for (const acct of Object.keys(this.using)) { try { if (this.using[acct]?.auto && this.d.ownSession?.(acct)) continue; /* reconcile switches it to the own login */ if (!this.links.has(acct)) await this.attach(acct); } catch { /* account vanished: the entry stays, status shows it */ } } this.reconcile(); }
   note(acct: string) { return this.links.get(acct)?.homeNote; }
   sendSub(home: string) {
     this.d.push(home, { t: "sub", accts: Object.entries(this.using).filter(([, u]) => u.home === home).map(([a]) => a) });
@@ -354,8 +356,16 @@ export class Proxies {
     for (const acct of this.d.accounts()) {
       if (!this.d.host.accountInfo(acct)) continue;
       const cur = this.using[acct];
-      if (!cur && this.d.host.connector(acct)) continue; // this device holds its own login: never relay
+      if (!cur && (this.d.host.connector(acct) || this.d.ownSession?.(acct))) continue; // this device holds its own login: never relay
       if (cur && !cur.auto) continue; // chosen by hand
+      if (cur && this.d.ownSession?.(acct)) {
+        // Picked automatically before this device had a login of its own (e.g. a login copied here later): the relay then stayed for ever and the
+        // account hung at "Connecting… via <device>" while its own, working login was never started. Use the own login instead (no remote logout).
+        await this.stopUsing(acct, false);
+        try { await this.d.host.call("signIn", { accountId: acct }); } catch { /* the login prompt / error shows on the account */ }
+        try { (globalThis as any).__unimsgDiag?.log("relay-dropped", { account: acct, why: "own login on this device" }); } catch { /* log only */ }
+        continue;
+      }
       const ok = this.candidates(acct).filter((c) => c.online && c.o.allowed);
       try {
         if (cur) {

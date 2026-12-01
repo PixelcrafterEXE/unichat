@@ -436,6 +436,23 @@ export default function App() {
   useEffect(() => { const h = (e: Event) => openChatRef.current?.((e as CustomEvent<string>).detail); window.addEventListener("unichat-open-chat", h); return () => window.removeEventListener("unichat-open-chat", h); }, []);
   useEffect(() => { const h = (e: Event) => pickRef.current?.((e as CustomEvent<string>).detail); window.addEventListener("unichat-open-space", h); return () => window.removeEventListener("unichat-open-space", h); }, []); // a community listed in a contact's info // e.g. a group listed in a contact's info
   openRef2.current = openChat;
+  // On touch screens the context menus are bottom sheets whose dimmed backdrop is only a shadow: a tap on it went through to the
+  // chat list / conversation behind it. While such a sheet is open, a tap outside it only closes it (the click that follows too).
+  useEffect(() => {
+    const SHEETS = ".ctxmenu, .railmenu, .chatmenu"; let until = 0;
+    const swallow = (e: Event) => {
+      if (!matchMedia("(pointer: coarse)").matches) return;
+      const inSheet = (e.target as Element | null)?.closest?.(SHEETS);
+      if (e.type === "click" && Date.now() < until && !inSheet) { e.preventDefault(); e.stopPropagation(); until = 0; return; }
+      const open = Array.from(document.querySelectorAll<HTMLElement>(SHEETS)).some((el) => el.getClientRects().length > 0 && getComputedStyle(el).visibility !== "hidden"); // a sheet that is really on screen
+      if (e.type !== "pointerdown" || inSheet || !open) return;
+      e.preventDefault(); e.stopPropagation(); until = Date.now() + 800;
+      (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      setMenuFor(null); setRailMenu(undefined); setCatMenu(undefined); setGroupMenu(undefined); setSelMenu(undefined);
+    };
+    window.addEventListener("pointerdown", swallow, true); window.addEventListener("click", swallow, true);
+    return () => { window.removeEventListener("pointerdown", swallow, true); window.removeEventListener("click", swallow, true); };
+  }, []);
   backRef.current = () => {
     const close = (el: Element | null) => { if (!el) return false; el.dispatchEvent(new MouseEvent(el.classList.contains("lightbox") ? "click" : "mousedown", { bubbles: true, cancelable: true })); return true; };
     if (sel.length) { setSel([]); setSelMenu(undefined); return true; }
