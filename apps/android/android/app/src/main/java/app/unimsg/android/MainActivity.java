@@ -65,6 +65,33 @@ public class MainActivity extends BridgeActivity {
 
         openChatFrom(getIntent());
         syncLinkFrom(getIntent());
+        survivRendererLoss();
+    }
+
+    /** Times the WebView renderer was lost recently (process-wide: survives recreate()). */
+    private static final java.util.ArrayDeque<Long> rendererLosses = new java.util.ArrayDeque<>();
+    /**
+     * The WebView renderer can be killed for memory (or crash). Without a handler Android then kills the whole app, the Node
+     * backend included: every messenger disconnects and a send in progress is lost (issue #119). Here only the screen is rebuilt
+     * with a fresh WebView; the backend keeps running in NodeService. Three losses within a minute: the screen is closed instead
+     * of rebuilt over and over (opening the app again starts it fresh).
+     */
+    private void survivRendererLoss() {
+        getBridge().addWebViewListener(new com.getcapacitor.WebViewListener() {
+            @Override public boolean onRenderProcessGone(WebView view, android.webkit.RenderProcessGoneDetail detail) {
+                boolean crashed = detail != null && detail.didCrash();
+                long now = System.currentTimeMillis();
+                int recent;
+                synchronized (rendererLosses) { rendererLosses.addLast(now); while (!rendererLosses.isEmpty() && now - rendererLosses.peekFirst() > 60_000) rendererLosses.removeFirst(); recent = rendererLosses.size(); }
+                Log.w(TAG, "WebView renderer gone (" + (crashed ? "crashed" : "killed for memory") + "), " + recent + " in the last minute; the backend keeps running");
+                NodeBridge.get().noteRendererGone(crashed);
+                main.post(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    if (recent >= 3) finish(); else recreate();
+                });
+                return true; // handled: Android must not kill the app (and the backend with it)
+            }
+        });
     }
 
     @Override protected void onNewIntent(Intent intent) { super.onNewIntent(intent); setIntent(intent); openChatFrom(intent); syncLinkFrom(intent); }

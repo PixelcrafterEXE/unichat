@@ -172,6 +172,10 @@ app.whenReady().then(async () => {
       dataDir = freshDir; app.setPath("userData", dataDir); // nothing is moved, deleted or overwritten in the old folder
     }
   }
+  // crashes of the main process also go to the monitoring event log (core diag.ts) once the backend runs: the first lines of the stack, never content
+  const crashed = (what: string, e: unknown) => { console.error(`[unimsg] ${what}:`, (e as Error)?.stack ?? e); try { hub?.diag.log("crash", { what, error: String((e as Error)?.stack ?? e).split("\n").slice(0, 4).join(" | ") }); } catch { /* not started */ } };
+  process.on("uncaughtException", (e) => crashed("uncaught exception", e));
+  process.on("unhandledRejection", (e) => crashed("unhandled rejection", e));
   const logFile = startFileLog(dataDir); // from here on everything printed also lands in <dataDir>/logs/desktop.log
   console.log(`[unimsg] data dir: ${dataDir}; key protection: ${keyWrap ? "OS keychain (safeStorage)" : "0600 key file"}`);
   console.log(`[unimsg] log file: ${logFile}`);

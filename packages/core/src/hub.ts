@@ -8,6 +8,7 @@ import { isFolderId, isMergeId, PERSONAL, type Account, type AccountVia, type Ch
 import { applyFolders } from "./folders.js";
 import type { Capabilities, Connector, CoreEvent, OutgoingMention, OutgoingMessage, Profile, ProfilePatch, ProviderFactory } from "./provider.js";
 import { MeshRelay } from "./mesh.js";
+import { DiagLog } from "./diag.js";
 import { JobAbort, JobWaiting, Scheduler } from "./scheduler.js";
 import { avatarKeyId, MemoryStore, type Job, type Store } from "./store.js";
 import { AVATAR_MAX_BYTES, AVATAR_NEGATIVE_MS, AVATAR_OPEN_WINDOW_MS, AVATAR_TTL_HINTED_MS, AVATAR_TTL_MS, AVATAR_TTL_OPEN_MS, avatarKey, avatarSha, emptyAvatar, makeAvatar, pruneAvatarStore } from "./avatarstore.js";
@@ -137,9 +138,12 @@ export class Hub {
   private railGroups = new RailGroups(() => this.store, (e, d) => this.emit(e, d), async () => (await this.snapshot()).spaces.map((s) => s.id)); // local rail groups (railgroups.ts)
   private provisional = new Map<string, Chat>();   // startChat results that exist only here until the first send() creates the real chat (global ids)
 
+  /** What went wrong on this device, kept across restarts for monitoring (diag.ts; scripts/monitor.mjs reads it). */
+  readonly diag: DiagLog;
   constructor(private dataDir: string, factories: ProviderFactory[], private store: Store = new MemoryStore(), opts: HubOptions = {}) {
     for (const f of factories) this.factories.set(f.name, f);
     mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+    this.diag = new DiagLog(dataDir);
     this.media = new MediaCache(join(dataDir, "media"), opts.dataKey);
     // global search: an in-memory index kept current from every write that goes through this.store (see search.ts)
     this.searchIndex = createSearchIndex(store, opts.search);
@@ -159,7 +163,7 @@ export class Hub {
       accounts: () => [...this.accounts.values()].map((a) => ({ id: a.info.id, provider: a.info.provider, label: a.info.label, maps: () => (a.conn && !this.offlineKind(a) ? a.conn.importMaps?.() : undefined) })) });
     this.updater = new Updater({ version: opts.appVersion ?? "dev", dataKey: opts.dataKey, ...opts.update, dataDir, emit: (e, d) => this.emit(e, d) });
     this.loadMerges();
-    this.scheduler = new Scheduler(store, (j) => this.emit("job", j));
+    this.scheduler = new Scheduler(store, (j) => { if (j.status === "failed" && j.lastError !== "cancelled") this.diag.log("job-failed", { job: j.kind, attempts: j.attempts, error: j.lastError }); this.emit("job", j); });
     this.lateMs = opts.scheduleLateMs;
     this.scheduler.register("send", (p: ScheduledSend) => this.runScheduledSend(p));
     this.mesh = new MeshRelay(
@@ -406,6 +410,14 @@ export class Hub {
 
   /** Single RPC entry point used by every host. */
   async call(method: string, p: any = {}): Promise<unknown> {
+    try { return await this.call0(method, p); }
+    catch (e: any) { // every request that fails, from the UI or sync: the method, the account it was for and the error (never content)
+      const id = typeof p?.chatId === "string" ? p.chatId : typeof p?.accountId === "string" ? p.accountId : "";
+      this.diag.log("call-failed", { method, account: id ? id.split(":")[0] : undefined, error: e?.message ?? String(e), code: e?.code });
+      throw e;
+    }
+  }
+  private async call0(method: string, p: any = {}): Promise<unknown> {
     if (p && typeof p.chatId === "string" && isMergeId(p.chatId)) p = this.redirectMerged(method, p);
     if (BackupService.methods.has(method)) return this.backup.call(method, p);
     if (SignalImportService.methods.has(method)) return this.signalImport.call(method, p);
@@ -626,6 +638,7 @@ export class Hub {
 
   private onEvent(accountId: string, e: CoreEvent) {
     const g = (chatId: string) => `${accountId}:${chatId}`;
+    if (e.type === "error") this.diag.log("connector-error", { account: accountId, code: e.data.code, error: e.data.message, fatal: e.data.fatal });
     switch (e.type) {
       case "message": {
         const m: Message = this.named(accountId, { ...e.data, chatId: g(e.data.chatId), accountId });
@@ -676,6 +689,7 @@ export class Hub {
       case "chats-changed": return this.emit(e.type, { accountId, chatId: e.data.chatId && g(e.data.chatId) });
       case "account": {
         const a = this.accounts.get(accountId);
+        if (a && (a.info.state !== e.data.state || (e.data as any).detail)) this.diag.log("account", { account: accountId, state: e.data.state, from: a.info.state, detail: (e.data as any).detail });
         if (a) {
           a.info.state = e.data.state;
           this.refreshCaps(a);

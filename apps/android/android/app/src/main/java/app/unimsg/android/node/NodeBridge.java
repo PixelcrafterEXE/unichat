@@ -427,6 +427,8 @@ public final class NodeBridge {
 
     /** Persist the sql.js database now (app pause, onTrimMemory, task removed). */
     public void flush() { sendControl("$flush", "{}"); }
+    /** The WebView renderer was lost (MainActivity rebuilds the screen): tell the backend's monitoring log (core diag.ts). */
+    public void noteRendererGone(boolean crashed) { sendControl("$event", "{\"kind\":\"renderer-gone\",\"crashed\":" + crashed + "}"); }
 
     private static long parseId(String line) {
         int i = 6, j = i;

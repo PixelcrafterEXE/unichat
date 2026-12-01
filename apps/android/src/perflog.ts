@@ -42,7 +42,7 @@ export function startLagMonitor() {
   let last = Date.now(), worst = 0, count = 0, lastLine = Date.now();
   const t = setInterval(() => {
     const now = Date.now(), lag = now - last - 100; last = now;
-    if (lag > 500) { count++; worst = Math.max(worst, lag); plog("loop-stall", { lagMs: lag }); }
+    if (lag > 500) { count++; worst = Math.max(worst, lag); plog("loop-stall", { lagMs: lag }); if (lag > 5000) (globalThis as any).__unimsgDiag?.log("stall", { lagMs: lag, rssMB: Math.round(process.memoryUsage().rss / 1048576) }); } // long ones also to the monitoring log
     if (now - lastLine >= (count ? 10_000 : 60_000)) { plog("loop", { stalls: count, worstMs: worst, cpuUserS: (process.cpuUsage().user / 1e6).toFixed(1), cpuSysS: (process.cpuUsage().system / 1e6).toFixed(1) }); lastLine = now; worst = 0; count = 0; }
   }, 100);
   t.unref();
