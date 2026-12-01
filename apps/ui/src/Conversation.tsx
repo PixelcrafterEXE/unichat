@@ -6,7 +6,7 @@ import { measureMedia, isGif } from "./measure";
 import { placeholderOf } from "../../../packages/core/src/placeholder";
 import { hasMarkup } from "./markup";
 import { withThreadLinks } from "./threadlinks";
-import { withOldWaitingGivenUp } from "./waiting";
+import { placeholderNotice, withOldWaitingGivenUp } from "./waiting";
 import { RichText } from "./RichText";
 import { copyText, downloadText, icsOf, vcardOf, Avatar, CustomEmoji, Linkified, ProviderIcon, QUICK, isCoarse, sq, useLongPress, Ticks, color, core, dayLabel, fmtBytes, fmtDateTime, fmtTime, kindOf, loadAttachment, toBase64, useAttachment, useNearView, type Settings } from "./util";
 import { MoreHorizontal, Camera, Check, ChevronDown, Calendar, Clock3, Phone, ShoppingBag, List as ListIcon, CreditCard, ExternalLink, Users as UsersIcon, MousePointerClick, FileQuestion, BarChart3, CheckCircle2, Circle, CheckSquare, Square, Info, LogOut, MessageSquareWarning, RotateCcw, ArrowDown, AlertCircle, Ban, Copy, Download, FileText, Forward, ImageIcon, MapPin, Mic, Paperclip, Pencil, Play, Plus, Reply, SendHorizontal, Smile, SmilePlus, Trash2, User, X } from "./icons";
@@ -297,6 +297,8 @@ export default function Conversation(p: Props) {
   const nets = useMemo(() => new Map((members ?? []).map((c) => [c.id, netOf(c, p.providers, p.accounts)])), [members, p.providers, p.accounts]);
   const renderMsg = (m: Message, i: number) => {
           const mkey = merged ? m.chatId + "|" + m.id : m.id; // native ids can repeat across member chats
+          { const ph = placeholderNotice(m, (cid) => memberOf(cid).provider); // an undecryptable WhatsApp message: a notice, not a bubble from the sender
+            if (ph) return <div key={mkey} data-k={mkey} data-placeholder><SystemRow m={{ ...m, text: ph, system: { kind: "info" } }} /></div>; }
           if (m.system) return <div key={mkey} data-k={mkey}><SystemRow m={m} onThread={m.thread || (memberOf(m.chatId).provider === "discord" && / started a thread/.test(m.text)) ? () => cb.thread(m) : undefined} /></div>;
           const prev = shown[i - 1];
           const newDay = !prev || new Date(prev.time).toDateString() !== new Date(m.time).toDateString();
