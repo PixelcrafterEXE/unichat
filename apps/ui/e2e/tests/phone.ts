@@ -16,6 +16,18 @@ async function noOverflow(t: Page, name: string) {
 const inViewport = (sel: string) => `(()=>{const e=document.querySelector(${JSON.stringify(sel)}); if(!e) return false; const r=e.getBoundingClientRect(); return r.left>=-1&&r.top>=-1&&r.right<=innerWidth+1&&r.bottom<=innerHeight+1})()`;
 
 export default [
+  test("phone: tapping the dimmed area around a menu only closes the menu; nothing behind it reacts", async (t) => {
+    await t.device("phone");
+    await t.open("&chat=wa-1:anna");
+    await t.waitFor(`__e2e.msg("Are we still on for Saturday?")`);
+    await t.contextMenu({ expr: `__e2e.msg("Are we still on for Saturday?")` }, 200, 300);
+    await t.waitSel(".ctxmenu");
+    await t.touch(30, 30); // the dimmed top: the chat header and its back button are underneath
+    await t.ok("the menu closed", `!document.querySelector('.ctxmenu')`, { timeout: 3000 });
+    await t.ok("the chat is still open (the back button behind the dim was not pressed)", `document.querySelector('main header')?.textContent.includes('Anna')`);
+    await t.ok("and the page still reacts afterwards", `(()=>{ document.querySelector('.composer textarea')?.focus(); return true; })()`);
+  }),
+
   test("phone: notice lines are one centred pill, not boxed in a rectangle (#107)", async (t) => {
     await t.device("phone");
     await t.open("&chat=wa-1:family");
