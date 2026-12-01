@@ -110,6 +110,19 @@ const errInfo = (obj: unknown): string => {
 };
 /** Library logger: silent unless UNIMSG_DEBUG=1, but always reports errors to `onError` (static message text only). */
 const noise = new NoiseCounter();
+/**
+ * The envelope of recent incoming messages, by message id: which device sent it (number or LID address, device number) and how it
+ * was encrypted (msg / pkmsg / skmsg). Baileys logs a failed decrypt with the message key only; this says WHO and HOW (issue #117).
+ * Never content or numbers. At most 500 entries.
+ */
+const STANZAS = new Map<string, { form: "pn" | "lid" | "?"; dev: number; enc: string }>();
+export function noteStanza(n: { attrs?: Record<string, string>; content?: unknown }) {
+  const a = n?.attrs; if (!a?.id) return;
+  const from = a.participant || a.from || "", m = /^[^:@]+(?::(\d+))?@/.exec(from);
+  const enc = Array.isArray(n.content) ? (n.content as { tag?: string; attrs?: Record<string, string> }[]).filter((c) => c?.tag === "enc").map((c) => c.attrs?.type ?? "?").join(",") : "";
+  STANZAS.set(a.id, { form: from.includes("@lid") ? "lid" : from.includes("@s.whatsapp.net") ? "pn" : "?", dev: m?.[1] ? Number(m[1]) : 0, enc });
+  if (STANZAS.size > 500) STANZAS.delete(STANZAS.keys().next().value!);
+}
 const TRACE = process.env.UNICHAT_STANZA_TRACE === "1"; // TEMPORARY diagnostics for the poll problem: structure of poll stanzas / receipts, no content
 const trace = (obj: unknown, msg?: string) => {
   const x = (obj as { xml?: string } | undefined)?.xml; if (!x) return;
@@ -134,7 +147,8 @@ const makeLogger = (onError: (msg: string) => void): Logger => {
       // a failed decrypt is expected after a relink (sessions are rebuilt; the sender retries, the placeholder queue covers the rest): count, don't dump
       const kind = classifyDecryptError(m, ((obj as { err?: unknown } | undefined)?.err as Error | undefined)?.message);
       // monitoring (core diag.ts): which kind of failure, for own or other people's messages, addressed by number or LID; never content
-      if (kind) { const k = (obj as { key?: { remoteJid?: string; fromMe?: boolean; participant?: string } } | undefined)?.key; try { (globalThis as any).__unimsgDiag?.log("decrypt-fail", { account: "whatsapp", failure: kind, fromMe: !!k?.fromMe, jid: jidForm(k?.remoteJid), participant: k?.participant ? jidForm(k.participant) : undefined }); } catch { /* log only */ } }
+      if (kind) { const k = (obj as { key?: { id?: string; remoteJid?: string; fromMe?: boolean; participant?: string } } | undefined)?.key, st = k?.id ? STANZAS.get(k.id) : undefined;
+        try { (globalThis as any).__unimsgDiag?.log("decrypt-fail", { account: "whatsapp", failure: kind, fromMe: !!k?.fromMe, jid: jidForm(k?.remoteJid), participant: k?.participant ? jidForm(k.participant) : undefined, senderForm: st?.form, senderDevice: st?.dev, enc: st?.enc, error: String(((obj as { err?: { message?: string } } | undefined)?.err?.message) ?? "").replace(/\d{5,}/g, "#").slice(0, 80) }); } catch { /* log only */ } }
       if (kind) { if (TRACE) dbg(`decrypt-fail[${kind}]: ${scrub(m).slice(0, 160)}${errInfo(obj)} jid=${jidForm((obj as { key?: { remoteJid?: string } } | undefined)?.key?.remoteJid)}`); noise.bump(kind); return; }
       if (DEBUG) dbg(`lib error: ${scrub(m)}${errInfo(obj)}`);
       onError(m);
@@ -382,6 +396,7 @@ class WhatsAppConnector implements Connector {
       cachedGroupMetadata: async (jid) => this.groups.get(jid),
     });
     sockRef = sock;
+    sock.ws.on("CB:message", (n: unknown) => { try { noteStanza(n as never); } catch { /* diagnostics only */ } }); // who sent it, how encrypted (#117)
     this.sock = sock;
     this.opened = false;
     this.acct(state.creds.registered || state.creds.me ? "connecting" : "needs-login");
