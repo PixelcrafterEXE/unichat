@@ -791,7 +791,7 @@ export class SyncService {
     this.unauth++; st.open++; sock.setNoDelay?.(true); sock.setTimeout?.(30_000, () => sock.destroy());
     let mode = "", done = false; const leave = () => { if (!done) { done = true; this.unauth--; st.open--; } };
     accept(sock, {
-      s: { pub: Buffer.from(this.me.pub, "base64"), priv: Buffer.from(this.me.priv, "base64") }, hello: this.helloMsg(), timeoutMs: 8000, failFloorMs: this.o.failFloorMs,
+      s: { pub: Buffer.from(this.me.pub, "base64"), priv: Buffer.from(this.me.priv, "base64") }, hello: this.helloMsg(), timeoutMs: 20_000, failFloorMs: this.o.failFloorMs, // a freezing phone answers late (#120); half-open connections stay capped per source
       pskFor: (m, tags) => {
         mode = m;
         if (viaPairDht ? m !== "pair" : viaDht && m !== "sync") return undefined; // the group DHT key only syncs; the code-derived pairing key only pairs by code (no nearby prompts from the internet)
@@ -949,7 +949,8 @@ export class SyncService {
       catch (e) { for (const a of cands) markAddr(d, a, false); throw e; } // (a DHT candidate is not stored in d.addrs, markAddr ignores it)
       for (const a of r.failed) markAddr(d, a, false);
       try {
-        ch = await dial(r.sock, { mode: "sync", tags: [k.tag], s: { pub: Buffer.from(this.me.pub, "base64"), priv: Buffer.from(this.me.priv, "base64") }, psk: syncPsk(k.key), hello: this.helloMsg(),
+        // 30 s, not the default 10: a phone's backend can freeze for seconds (sql.js saves of a big archive) right when it is asked to connect (#120)
+        ch = await dial(r.sock, { mode: "sync", tags: [k.tag], s: { pub: Buffer.from(this.me.pub, "base64"), priv: Buffer.from(this.me.priv, "base64") }, psk: syncPsk(k.key), hello: this.helloMsg(), timeoutMs: 30_000,
           checkRemote: (pub, hello) => { if (hello?.id !== d.id || !sameKey(pub, Buffer.from(d.pub, "base64"))) throw new ChannelError("auth", "unexpected device"); } });
         used = r.addr; break;
       } catch (e) { err = e; if (!(e instanceof ChannelError && e.code === "auth")) break; }
@@ -976,7 +977,7 @@ export class SyncService {
     const cursors = () => this.ledger.kvGet<Record<string, { ledger: string; applied: number; g?: number }>>("cursors") ?? {};
     try {
       await ch.send({ t: "members", devices: g.devices, keys: g.keys, ledger: this.ledger.id, port: this.listeningPort(), addrs: this.selfAddrs() });
-      const m = await ch.recv(15_000);
+      const m = await ch.recv(45_000); // the first answer of a session: generous, the other side may be a phone that is busy saving (#120)
       if (m?.t === "bye" && m.why === "revoked") return this.removedByPeer(s, m.by); // the peer says we were removed
       if (m?.t !== "members") throw new Error("expected members");
       s.peerLedger = String(m.ledger);

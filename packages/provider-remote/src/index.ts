@@ -32,6 +32,26 @@ export interface RemoteLink {
   /** the home device connected / disconnected */
   onPresence(l: (online: boolean) => void): () => void;
 }
+/**
+ * Requests to one home device go through a queue: at most MAX_INFLIGHT at once, changes (sends, reactions, ...) ahead of reads.
+ * The holder refuses a device with 24 requests in flight ("The other device is busy"), and a chat full of pictures asked for all of
+ * them at once, so some came back as errors (issue #120). A "busy" answer that still happens is tried again after a short pause.
+ */
+export const MAX_INFLIGHT = 6;
+class CallQueue {
+  private running = 0; private waiting: { write: boolean; go: () => void }[] = [];
+  async run<T>(write: boolean, f: () => Promise<T>): Promise<T> {
+    if (this.running >= MAX_INFLIGHT) await new Promise<void>((go) => { const w = { write, go }; if (write) { const i = this.waiting.findIndex((x) => !x.write); if (i < 0) this.waiting.push(w); else this.waiting.splice(i, 0, w); } else this.waiting.push(w); });
+    this.running++;
+    try { return await f(); } finally { this.running--; this.waiting.shift()?.go(); }
+  }
+  get size() { return this.running + this.waiting.length; }
+}
+const queues = new Map<string, CallQueue>(); // one per home device (all accounts held there share it)
+const queueFor = (home: string) => { let q = queues.get(home); if (!q) { q = new CallQueue(); queues.set(home, q); } return q; };
+const BUSY = /other device is busy/i;
+export const BUSY_RETRY_MS = [800, 2500];
+
 const b64 = (u: Uint8Array) => Buffer.from(u.buffer, u.byteOffset, u.byteLength).toString("base64");
 const unb64 = (s: string) => new Uint8Array(Buffer.from(String(s ?? ""), "base64"));
 
@@ -68,7 +88,14 @@ export class RemoteConnector implements Connector {
   async submitLogin() { throw new Error("This account is signed in on another device. Sign in there."); }
 
   private async c<T>(op: ProxyOp, args: Record<string, unknown> = {}, requestId?: string): Promise<T> {
-    try { return (await this.link.call(op, args, PROXY_WRITE_OPS.has(op) ? requestId ?? randomBytes(16).toString("hex") : undefined)) as T; }
+    const write = PROXY_WRITE_OPS.has(op), rid = write ? requestId ?? randomBytes(16).toString("hex") : undefined; // the same id on a retry: the holder runs a change once
+    const q = queueFor(this.link.home().name);
+    try {
+      for (let i = 0; ; i++) {
+        try { return (await q.run(write, () => this.link.call(op, args, rid))) as T; }
+        catch (e) { if (i < BUSY_RETRY_MS.length && BUSY.test((e as Error)?.message ?? "")) { await new Promise((r) => setTimeout(r, BUSY_RETRY_MS[i])); continue; } throw e; }
+      }
+    }
     catch (e) {
       if (e instanceof RemoteError && e.code === "unreachable") throw Object.assign(new Error(`${this.link.home().name} is offline, so you can't do that now: this account is read-only until it is back.`), { code: "unreachable" });
       throw e;
