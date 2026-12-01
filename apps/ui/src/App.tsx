@@ -444,7 +444,7 @@ export default function App() {
       if (!matchMedia("(pointer: coarse)").matches) return;
       const inSheet = (e.target as Element | null)?.closest?.(SHEETS);
       if (e.type === "click" && Date.now() < until && !inSheet) { e.preventDefault(); e.stopPropagation(); until = 0; return; }
-      const open = [...document.querySelectorAll<HTMLElement>(SHEETS)].some((el) => el.getClientRects().length > 0 && getComputedStyle(el).visibility !== "hidden"); // a sheet that is really on screen
+      const open = Array.from(document.querySelectorAll<HTMLElement>(SHEETS)).some((el) => el.getClientRects().length > 0 && getComputedStyle(el).visibility !== "hidden"); // a sheet that is really on screen
       if (e.type !== "pointerdown" || inSheet || !open) return;
       e.preventDefault(); e.stopPropagation(); until = Date.now() + 800;
       (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
