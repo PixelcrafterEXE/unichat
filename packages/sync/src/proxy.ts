@@ -45,6 +45,8 @@ export interface ProxyDeps {
   blocked?(acct: string): boolean;
   /** this device has its own session files for the account (a login of its own, e.g. a copied one): it must not be relayed */
   ownSession?(acct: string): boolean;
+  /** the user adds an account that was removed from this device earlier: sync it again and have its row (an archive) here */
+  restore?(acct: string, provider: string, label: string): void;
   now?(): number;
   rate?: { max: number; ms: number };
   idem?: { ttlMs: number; max: number };
@@ -307,8 +309,13 @@ export class Proxies {
     if (!this.hasOffer(home, acct)) throw new Error("That device does not offer this account (it may be offline, or it does not allow sending as this account).");
     if (this.d.host.connector(acct) && !this.using[acct]) throw new Error("This account is signed in on this device already. Sign it out here first if you want to use it through the other device.");
     this.optOut.delete(acct); this.d.ledger.kvSet("relayOptOut", [...this.optOut]);
-    const prev = this.using[acct]?.home; this.using[acct] = { home }; this.d.ledger.kvSet("proxies", this.using);
-    if (!this.links.has(acct)) await this.attach(acct); else if (prev !== home) this.refreshHome(acct);
+    const prev = this.using[acct]?.home, before = this.using[acct], o = this.offers[home]!.find((x) => x.id === acct)!;
+    this.d.restore?.(acct, o.provider, o.label); // removed here before: without its row the connector has nothing to attach to ("unknown account")
+    this.using[acct] = { home }; this.d.ledger.kvSet("proxies", this.using);
+    if (!this.links.has(acct)) {
+      try { await this.attach(acct); }
+      catch (e) { if (before) this.using[acct] = before; else delete this.using[acct]; this.d.ledger.kvSet("proxies", this.using); this.links.delete(acct); this.d.changed(); throw e; } // else the offer stays hidden as "in use"
+    } else if (prev !== home) this.refreshHome(acct);
     this.sendSub(home); if (prev && prev !== home) this.sendSub(prev); this.annotate(); this.d.changed();
   }
   async attach(acct: string) {
@@ -354,6 +361,7 @@ export class Proxies {
     return this.recChain;
   }
   private async reconcileNow() {
+    for (const acct of Object.keys(this.using)) if (!this.d.host.accountInfo(acct) && !this.d.accounts().includes(acct)) { delete this.using[acct]; this.links.delete(acct); this.d.ledger.kvSet("proxies", this.using); } // left by an "Add" that failed: offer it again
     for (const acct of this.d.accounts()) {
       if (!this.d.host.accountInfo(acct)) continue;
       const cur = this.using[acct];

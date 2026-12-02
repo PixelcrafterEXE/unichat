@@ -163,6 +163,24 @@ const sigfake: ProviderFactory = { name: "sigfake", displayName: "SigFake", logi
   async send(chatId: string, m: { text: string }) { world.sent.push(m.text); return { id: "s" + world.sent.length, chatId, sender: "me", senderId: "me", text: m.text, time: new Date().toISOString(), fromMe: true, status: "sent" } as Message; },
 }) as unknown as Connector };
 
+test("an account removed on B can be added again from A; a failed add does not hide the offer", async () => {
+  const A = await node("A", "memory", undefined, (s) => { s.putAccount({ id: "sigfake-1", provider: "sigfake", label: "Signal", status: "active" }); }, undefined, { factories: [sigfake] });
+  const B = await node("B", "memory", undefined, undefined, undefined, { factories: [sigfake] });
+  mkdirSync(join(A.dir, "accounts", "sigfake-1"), { recursive: true }); writeFileSync(join(A.dir, "accounts", "sigfake-1", "session.secret"), "SECRET-SESSION");
+  await pairUp(A, B); const home = A.svc.status().deviceId, use = () => B.call("syncUseProxy", { deviceId: home, accountId: "sigfake-1" });
+  await until(() => B.store.listAccounts().some((a) => a.id === "sigfake-1"), "account archive on B");
+  await B.call("removeAccount", { accountId: "sigfake-1", deleteData: true }); assert.ok(!B.store.listAccounts().some((a) => a.id === "sigfake-1"));
+  await A.call("syncSetProxyShare", { accountId: "sigfake-1", enabled: true });
+  const offer = async () => (await B.call("syncStatus")).proxy.offers.find((o: any) => o.accountId === "sigfake-1");
+  await until(async () => !!(await offer()), "offer visible on B");
+  const px = (B.svc as any).proxies, real = px.attach; px.attach = async () => { throw new Error("boom"); };
+  await assert.rejects(use(), /boom/); assert.ok(!(await offer()).using, "still offered"); px.attach = real;
+  px.using["sigfake-1"] = { home }; await B.call("removeAccount", { accountId: "sigfake-1", deleteData: true }).catch(() => {}); px.using["sigfake-1"] = { home }; // what an older version left behind
+  assert.ok(!B.store.listAccounts().some((a) => a.id === "sigfake-1")); assert.ok((await offer()).using, "hidden"); await px.restore(); await px.reconcile(); assert.ok(!(await offer()).using, "offered again");
+  await use();
+  await until(async () => (await B.call("snapshot")).chats.some((c: any) => c.id === "sigfake-1:c1" && !c.readOnly), "B lists A's chats live");
+});
+
 test("home-device proxy: B lists chats, loads history, sends via A, receives events, survives A going offline and back; no session crosses", async () => {
   const A = await node("A", "memory", undefined, (s) => { s.putAccount({ id: "sigfake-1", provider: "sigfake", label: "Signal", status: "active" }); }, undefined, { factories: [sigfake] });
   const B = await node("B", "memory", undefined, undefined, undefined, { factories: [sigfake] });
