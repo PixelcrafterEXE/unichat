@@ -5,6 +5,20 @@ const RUST = "&chat=mx-1:!rust-general";
 const msgMenu = (t: any, txt: string) => t.contextMenu({ expr: `__e2e.msg(${JSON.stringify(txt)})` }, 500, 300);
 
 export default [
+  test("a large file goes to the backend in pieces and arrives whole; a small one goes inline (#119)", async (t) => {
+    await t.open("&chat=wa-1:anna");
+    await t.waitFor(`document.querySelector('textarea')`);
+    await t.ev(`(() => { const dt = new DataTransfer(); dt.items.add(new File([new Uint8Array(7 << 20).fill(65)], 'big.bin', { type: 'application/octet-stream' })); dt.items.add(new File(['tiny'], 'tiny.txt', { type: 'text/plain' }));
+      const inp = document.querySelector('form.composer input[type=file]'); inp.files = dt.files; inp.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+    await t.ok("both wait in the composer", `document.querySelectorAll('.pend').length === 2`);
+    await t.ev(`document.querySelector('form.composer').requestSubmit()`);
+    await t.ok("sent", `window.__lastSend?.attachments?.length === 2`);
+    await t.ok("7 MB in three pieces, none larger than 3 MB", `window.__uploadPieces.length === 3 && window.__uploadPieces.every((n) => n <= 4 * (3 << 20) / 3 + 4)`);
+    await t.ok("the file arrived whole", `atob(window.__lastSend.attachments[0].dataBase64).length === 7 << 20`);
+    await t.ok("the small one inline", `!window.__lastSend.attachments[1].uploadId && atob(window.__lastSend.attachments[1].dataBase64) === 'tiny'`);
+    await t.ok("shown in the chat", `document.body.innerText.includes('big.bin') && document.querySelectorAll('.pend').length === 0`);
+  }),
+
   test("attach popup stays open when the mouse moves, closes on outside click", async (t) => {
     await t.open("&chat=wa-1:anna");
     await t.click('button[title="Attach"]');

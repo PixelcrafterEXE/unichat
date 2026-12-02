@@ -91,7 +91,7 @@ const chats: Chat[] = [
 const contacts: Contact[] = ["Anna Becker", "Ben Fischer", "Carl", "Tom", "Lea", "ferris", "dana"].map((n, i) => ({ id: "c" + i, name: n, handle: i < 5 ? `+49 151 ${1000 + i * 111}` : `@${n}:matrix.org` }));
 
 // ---- fake media ----
-const files = new Map<string, { b64: string; mime: string; name?: string }>();
+const uploads: Record<string, string> = {}; const files = new Map<string, { b64: string; mime: string; name?: string }>();
 const b64 = (s: string) => btoa(unescape(encodeURIComponent(s)));
 const svg = (label: string, c1: string, c2: string, w = 640, h = 420) =>
   `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="${c1}"/><stop offset="1" stop-color="${c2}"/></linearGradient></defs><rect width="100%" height="100%" fill="url(#g)"/><path d="M0 ${h} L${w * 0.3} ${h * 0.45} L${w * 0.5} ${h * 0.7} L${w * 0.72} ${h * 0.3} L${w} ${h} Z" fill="#0004"/><circle cx="${w * 0.8}" cy="${h * 0.2}" r="34" fill="#fff8"/><text x="24" y="${h - 24}" font-family="sans-serif" font-size="30" fill="#fff">${label}</text></svg>`;
@@ -537,9 +537,14 @@ export function mockTransport() {
           if (c?.kind === "dm") return [{ id: c.id, name: c.name, handle: c.provider === "matrix" ? c.id.split(":").slice(1).join(":") : "+49 151 " + (1000 + (c.name.length * 137) % 9000), avatarUrl: undefined }];
           return membersOf(p.chatId); }
         // Android share sheet (issue #82): the fake backend only records what the UI handed over
+        case "$takeShare": { const r = (globalThis as any).__shareIn ?? null; (globalThis as any).__shareIn = undefined; return r; }
         case "$share": (globalThis as any).__lastShare = p; return { started: true };
         case "attachment": { if ((globalThis as any).__attachOffline) throw new Error("MSPhone is offline, so you can't do that now: this account is read-only until it is back."); const f = files.get(`${p.messageId}|${p.attachmentId}`) ?? (BIG ? BIG_FILE : undefined); if (!f) throw new Error("attachment expired"); return { dataBase64: f.b64, mime: f.mime, name: f.name }; }
+        case "uploadStart": { const id = "up" + ++seq; (uploads[id] = ""); return { id }; }
+        case "uploadChunk": { ((globalThis as any).__uploadPieces ??= []).push(p.dataBase64.length); uploads[p.id] = btoa(atob(uploads[p.id] ?? "") + atob(p.dataBase64)); return {}; }
+        case "uploadDiscard": delete uploads[p.id]; return {};
         case "send": {
+          if (p.attachments) p = { ...p, attachments: p.attachments.map((a: any) => (a.uploadId ? { ...a, dataBase64: uploads[a.uploadId] } : a)) };
           { const slow = Number((globalThis as any).__mockSlowSend) || 0; if (slow) await new Promise((r) => setTimeout(r, slow)); } // e2e hook: a slow backend answer
           ((globalThis as any).__mockSendLog ??= []).push(JSON.parse(JSON.stringify({ chatId: p.chatId, text: p.text, clientId: p.clientId })));
           if (accounts.find((a) => String(p.chatId).startsWith(a.id + ":"))?.state === "signed-out") throw new Error("This account is signed out, so this chat is read-only. Sign in again from Settings to continue.");

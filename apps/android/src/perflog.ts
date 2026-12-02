@@ -39,10 +39,14 @@ export function timed<T>(stage: string, f: () => T, data?: Record<string, unknow
 
 /** Event-loop lag: a 100 ms timer; logs each stall over 500 ms and a 10 s summary while there was one (or every 60 s). */
 export function startLagMonitor() {
-  let last = Date.now(), worst = 0, count = 0, lastLine = Date.now();
+  let peak = 0, ticks = 0, last = Date.now(), worst = 0, count = 0, lastLine = Date.now();
   const t = setInterval(() => {
     const now = Date.now(), lag = now - last - 100; last = now;
     if (lag > 500) { count++; worst = Math.max(worst, lag); plog("loop-stall", { lagMs: lag }); if (lag > 5000) (globalThis as any).__unimsgDiag?.log("stall", { lagMs: lag, rssMB: Math.round(process.memoryUsage().rss / 1048576) }); } // long ones also to the monitoring log
+    if (++ticks % 100 === 0) { // every 10 s: a new memory peak goes to the monitoring event log (steps of 100 MB above 500 MB)
+      const m = process.memoryUsage(), mb = Math.round(m.rss / 1048576);
+      if (mb >= 500 && mb >= peak + 100) { peak = mb; (globalThis as any).__unimsgDiag?.log("memory-peak", { rssMB: mb, heapMB: Math.round(m.heapUsed / 1048576), externalMB: Math.round(m.external / 1048576) }); }
+    }
     if (now - lastLine >= (count ? 10_000 : 60_000)) { plog("loop", { stalls: count, worstMs: worst, cpuUserS: (process.cpuUsage().user / 1e6).toFixed(1), cpuSysS: (process.cpuUsage().system / 1e6).toFixed(1) }); lastLine = now; worst = 0; count = 0; }
   }, 100);
   t.unref();

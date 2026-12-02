@@ -8,7 +8,7 @@ import { hasMarkup } from "./markup";
 import { withThreadLinks } from "./threadlinks";
 import { placeholderNotice, withOldWaitingGivenUp } from "./waiting";
 import { RichText } from "./RichText";
-import { copyText, downloadText, icsOf, vcardOf, Avatar, CustomEmoji, Linkified, ProviderIcon, QUICK, isCoarse, sq, useLongPress, Ticks, color, core, dayLabel, fmtBytes, fmtDateTime, fmtTime, kindOf, loadAttachment, toBase64, useAttachment, useNearView, type Settings } from "./util";
+import { wireAttachment, canOpenFiles, openAttachment, copyText, downloadText, icsOf, vcardOf, Avatar, CustomEmoji, Linkified, ProviderIcon, QUICK, isCoarse, sq, useLongPress, Ticks, color, core, dayLabel, fmtBytes, fmtDateTime, fmtTime, kindOf, loadAttachment, useAttachment, useNearView, type Settings } from "./util";
 import { MoreHorizontal, Camera, Check, ChevronDown, Calendar, Clock3, Phone, ShoppingBag, List as ListIcon, CreditCard, ExternalLink, Users as UsersIcon, MousePointerClick, FileQuestion, BarChart3, CheckCircle2, Circle, CheckSquare, Square, Info, LogOut, MessageSquareWarning, RotateCcw, ArrowDown, AlertCircle, Ban, Copy, Download, FileText, Forward, ImageIcon, MapPin, Mic, Paperclip, Pencil, Play, Plus, Reply, SendHorizontal, Smile, SmilePlus, Trash2, User, X } from "./icons";
 import { ReactorsModal, loadMembers, useNames } from "./Reactors";
 import type { VoiceClip } from "./Voice";
@@ -17,7 +17,7 @@ const VideoPlayer = lazy(() => import("./Video").then((m) => ({ default: m.Video
 const VoicePlayer = lazy(() => import("./Voice").then((m) => ({ default: m.VoicePlayer })));
 const VoiceRecorder = lazy(() => import("./Voice").then((m) => ({ default: m.VoiceRecorder })));
 import { EmojiPopover } from "./EmojiPicker";
-import { Pin as PinIcon, PinOff as PinOffIcon, Timer, MessagesSquare } from "./icons";
+import { OpenWith, Pin as PinIcon, PinOff as PinOffIcon, Timer, MessagesSquare } from "./icons";
 import { ExpiryMark } from "./Disappearing";
 import { PinnedBar, pinDurationLabel, usePins } from "./Pins";
 import { loadingLine, type LoadSource } from "./loadsource";
@@ -385,6 +385,9 @@ export default function Conversation(p: Props) {
   );
 }
 const drafts = new Map<string, string>(); // unsent text survives switching chats
+/** Text and files shared into the app from outside (Android), waiting for the composer of their chat. Never sent by itself. */
+const staged = new Map<string, { text?: string; files: File[] }>();
+export function stageForChat(chatId: string, s: { text?: string; files: File[] }) { staged.set(chatId, s); dispatchEvent(new CustomEvent("unimsg-staged")); }
 const draftMentions = new Map<string, Map<string, string>>(); // chat id -> (member id -> name) picked from the @ autocomplete in the unsent text
 /** Structured mentions for `text`: every `@Name` of a picked member (word-bounded, longest name first, no overlaps) with its offsets. */
 export function mentionsIn(text: string, picked: Map<string, string>): { id: string; name: string; start: number; length: number }[] {
@@ -466,6 +469,14 @@ function Composer({ chat, target, viaSelect, caps, settings, reply, editing, kno
     setPending((p) => [...p, ...files.map((f) => ({ id: nextId.current++, blob: f, name: f.name, mime: f.type || "application/octet-stream", kind: kindOf(f.type),
       preview: f.type.startsWith("image/") ? URL.createObjectURL(f) : undefined }))]);
   };
+  useEffect(() => {
+    const take = () => {
+      const s = staged.get(chat.id); if (!s) return; staged.delete(chat.id);
+      if (s.text) setText((t) => (t ? t + "\n" + s.text : s.text!));
+      if (s.files.length) { if (caps?.attachments) addFiles(s.files); else alert("Files cannot be sent in this chat."); }
+    };
+    take(); addEventListener("unimsg-staged", take); return () => removeEventListener("unimsg-staged", take);
+  }, [chat.id, caps?.attachments]); // eslint-disable-line react-hooks/exhaustive-deps
   useImperativeHandle(ref, () => ({ focus: () => ta.current?.focus(), setText, addFiles, resend: (pl: object) => sendRaw(pl) }));
 
   useEffect(() => { const t = ta.current; if (t) { t.style.height = "auto"; t.style.height = Math.min(t.scrollHeight, 180) + "px"; } }, [text]);
@@ -475,14 +486,19 @@ function Composer({ chat, target, viaSelect, caps, settings, reply, editing, kno
     const full = { chatId: target.id, replyToMessageId: reply?.id, ...(reply && !chat.mergeMembers && reply.chatId !== target.id ? { replyToChatId: reply.chatId } : {}), clientId: newClientId(), ...payload } as any; // a quote from another chat: a private reply
     // show it right away (pending); the real message replaces it when the backend answers (App matches by chat + text, or by this id)
     const pid = "pend-" + full.clientId;
+    const shown: (string | undefined)[] = (full.attachments ?? []).map((a: any) => (a.kind === "image" && a.blob ? URL.createObjectURL(a.blob) : undefined));
     onSent({ id: pid, chatId: target.id, sender: "You", senderId: "me", fromMe: true, status: "sending", time: new Date().toISOString(), text: full.text ?? "", location: full.location, contacts: full.contacts,
       replyTo: reply && reply.id === full.replyToMessageId ? { messageId: reply.id, sender: reply.sender, textPreview: reply.text.slice(0, 80) || "Attachment" } : undefined,
-      attachments: full.attachments?.map((a: any, i: number) => ({ id: "l" + i, kind: a.kind, mime: a.mime, name: a.name, durationMs: a.durationMs, thumbnailDataUrl: a.kind === "image" && a.dataBase64 ? `data:${a.mime};base64,${a.dataBase64}` : undefined })) });
-    try { onSent(await core.call("send", full), pid); }
+      attachments: full.attachments?.map((a: any, i: number) => ({ id: "l" + i, kind: a.kind, mime: a.mime, name: a.name, durationMs: a.durationMs, thumbnailDataUrl: shown[i] })) });
+    const sent = (m: Message, id: string) => { onSent(m, id); setTimeout(() => shown.forEach((u: string | undefined) => u && URL.revokeObjectURL(u)), 5000); };
+    try {
+      const wire = []; for (const a of full.attachments ?? []) wire.push(await wireAttachment(a)); // one after the other: never two files as base64 at once
+      sent(await core.call("send", { ...full, attachments: wire.length ? wire : undefined }), pid);
+    }
     catch (e: any) { // keep a failed placeholder in the timeline with Retry / Discard
       const id = "local-" + Date.now() + Math.random().toString(36).slice(2, 6);
       failedSends.set(id, { payload: full, error: e?.message ?? String(e) });
-      onSent({ id, chatId: target.id, sender: "You", senderId: "me", fromMe: true, status: "failed", time: new Date().toISOString(), text: full.text ?? "", location: full.location, contacts: full.contacts,
+      sent({ id, chatId: target.id, sender: "You", senderId: "me", fromMe: true, status: "failed", time: new Date().toISOString(), text: full.text ?? "", location: full.location, contacts: full.contacts,
         attachments: full.attachments?.map((a: any, i: number) => ({ id: "l" + i, kind: a.kind, mime: a.mime, name: a.name })) }, pid);
     }
   };
@@ -496,7 +512,8 @@ function Composer({ chat, target, viaSelect, caps, settings, reply, editing, kno
     const t = text.trim(); if (!t && !pending.length) return;
     const mentions = canMention ? mentionsIn(t, picked()) : [];
     draftMentions.delete(chat.id); setMq(undefined);
-    const atts = await Promise.all(pending.map(async (f) => ({ kind: f.kind, mime: f.mime, name: f.name, dataBase64: await toBase64(f.blob), ...(await measureMedia(f.blob, f.kind)), ...(isGif(f.mime, f.name) ? { gif: true } : {}) })));
+    const atts = await Promise.all(pending.map(async (f) => ({ kind: f.kind, mime: f.mime, name: f.name, blob: f.blob, ...(await measureMedia(f.blob, f.kind)), ...(isGif(f.mime, f.name) ? { gif: true } : {}) })));
+    for (const f of pending) if (f.preview) URL.revokeObjectURL(f.preview);
     setText(""); setPending([]);
     if (typingTimer.current) { clearTimeout(typingTimer.current); typingTimer.current = undefined; core.call("setTyping", { chatId: target.id, typing: false }).catch(() => {}); }
     await sendRaw({ text: t, attachments: atts.length ? atts : undefined, ...(mentions.length ? { mentions } : {}) });
@@ -512,7 +529,7 @@ function Composer({ chat, target, viaSelect, caps, settings, reply, editing, kno
   };
 
   const sendVoice = async (c: VoiceClip) => {
-    await sendRaw({ text: "", attachments: [{ kind: "voice", mime: c.mime, name: c.name, dataBase64: await toBase64(c.blob), durationMs: c.durationMs, waveform: c.waveform }] });
+    await sendRaw({ text: "", attachments: [{ kind: "voice", mime: c.mime, name: c.name, blob: c.blob, durationMs: c.durationMs, waveform: c.waveform }] });
     setRec(false);
   };
 
@@ -532,7 +549,7 @@ function Composer({ chat, target, viaSelect, caps, settings, reply, editing, kno
       {!!pending.length && (
         <div className="pendingbar">{pending.map((f) => (
           <div key={f.id} className="pend">{f.preview ? <img src={f.preview} alt="" /> : <FileText size={22} />}<span className="pn">{f.name}</span>
-            <button className="icon" onClick={() => setPending((p) => p.filter((x) => x.id !== f.id))}><X size={14} /></button></div>))}</div>)}
+            <button className="icon" onClick={() => { if (f.preview) URL.revokeObjectURL(f.preview); setPending((p) => p.filter((x) => x.id !== f.id)); }}><X size={14} /></button></div>))}</div>)}
       {rec ? (
         <Suspense fallback={<div className="composer ro"><span className="spinner" /></div>}><VoiceRecorder onCancel={() => setRec(false)} onSend={sendVoice} /></Suspense>
       ) : (
@@ -805,7 +822,7 @@ function CardView({ c, m, chat, auto, onImage, canEdit }: { c: Card; m: Message;
   const ics = () => { try { downloadText(`${c.title.replace(/[^\w\- ]+/g, "").trim() || "event"}.ics`, "text/calendar", icsOf(c, m.id)); } catch (e: any) { alert(e.message); } };
   const Icon = { event: Calendar, invite: UsersIcon, call: Phone, product: ShoppingBag, order: ShoppingBag, list: ListIcon, buttons: MousePointerClick, template: ListIcon, link: ExternalLink, payment: CreditCard, other: FileQuestion }[c.kind] ?? FileQuestion;
   const when = c.when ? fmtDateTime(c.when, { weekday: "short", day: "numeric", month: "short", year: "numeric" }) : undefined;
-  const until = c.until ? new Date(c.until).toLocaleString([], { hour: "2-digit", minute: "2-digit" }) : undefined;
+  const until = c.until ? fmtTime(c.until) : undefined;
   return (
     <div className={"cardmsg k-" + c.kind + (c.image ? " withimg " + (c.image.layout === "thumb" ? "thumbimg" : "bannerimg") : "")}>
       {c.image && <CardPicture chat={chat} m={m} img={c.image} auto={auto} onImage={onImage} />}
@@ -910,6 +927,7 @@ function MessageMenu(p: { onMore: () => void; onReactors: () => void; onSelect: 
     <button className={danger ? "dangeritem" : ""} onClick={go(onClick)}>{icon}{label}</button>;
   const failed = m.status === "failed";
   const copyImage = m.attachments?.find((a) => a.kind === "image");
+  const openable = canOpenFiles() ? m.attachments?.find((a) => a.kind === "file") : undefined;
   return (
     <div ref={ref} className="ctxmenu" style={{ left: pos.left, top: pos.top }} onMouseDown={(e) => e.stopPropagation()} onContextMenu={(e) => e.preventDefault()} role="menu">
       {!m.deleted && !!m.reactions?.length && <Item icon={<SmilePlus size={15} />} label="Who reacted…" onClick={p.onReactors} />}
@@ -928,6 +946,7 @@ function MessageMenu(p: { onMore: () => void; onReactors: () => void; onSelect: 
             {pinOpen && <div className="ctxsub" role="group" aria-label="Pin for">{caps.pinDurations.map((d) => <button key={d} data-default={d === 604800 ? "" : undefined} onClick={go(() => p.onPin(true, d))}>{pinDurationLabel(d)}</button>)}</div>}</>
           : <Item icon={<PinIcon size={15} />} label="Pin" onClick={() => p.onPin(true)} />)}
         {m.text && <Item icon={<Copy size={15} />} label="Copy text" onClick={() => void copyText(m.text).catch(() => {})} />}
+        {openable && <Item icon={<OpenWith size={15} />} label="Open file" onClick={() => void openAttachment(m.chatId, m.id, openable)} />}
         {copyImage && <Item icon={<Download size={15} />} label="Save image" onClick={async () => { const r = await loadAttachment(m.chatId, m.id, copyImage.id).catch(() => undefined); if (!r) return; const a = document.createElement("a"); a.href = r.url; a.download = copyImage.name ?? r.name ?? "image"; a.click(); }} />}
         {m.fromMe && caps?.edits && m.text && <Item icon={<Pencil size={15} />} label="Edit" onClick={p.onEdit} />}
         {m.fromMe && caps?.deletes && <Item icon={<Trash2 size={15} />} label="Delete for everyone" onClick={p.onDelete} danger />}
@@ -959,8 +978,9 @@ function AttachmentView({ chat, m, a, auto, onImage, size }: { size: number; cha
   if (a.kind === "video")
     return <Suspense fallback={<span className="imgph"><i className="spinner" /></span>}><VideoPlayer a={a} size={size} url={r?.url} failed={failed} onLoad={load} onExpand={(url, at) => onImage({ url: url + (at > 1 ? "#t=" + at.toFixed(1) : ""), name: a.name ?? r?.name, video: true })} /></Suspense>;
   const download = async () => { const x = r ?? await load(); if (!x) return; const el = document.createElement("a"); el.href = x.url; el.download = a.name ?? x.name ?? "file"; el.click(); };
-  return (
+  const card = (
     <button className="filecard" onClick={download} title={a.name}><span className="fileic"><FileText size={20} /></span><span className="fn"><MidName name={a.name ?? "File"} /><small>{[fmtBytes(a.size), (a.name?.includes(".") ? a.name.split(".").pop()!.slice(0, 6).toUpperCase() : a.mime.split("/").pop())].filter(Boolean).join(" · ")}{failed ? " · not available" : ""}</small></span>{failed ? <AlertCircle size={18} /> : <Download size={18} />}</button>);
+  return canOpenFiles() ? <div className="fileopen">{card}<button className="icon" data-act="open-file" title="Open" aria-label={"Open " + (a.name ?? "file")} onClick={() => void openAttachment(m.chatId || chat.id, m.id, a)}><OpenWith size={18} /></button></div> : card;
 }
 
 const TILE = 256, ZOOM = 15, MAP_W = 260, MAP_H = 130;
@@ -989,7 +1009,7 @@ function MapPreview({ lat, lng }: { lat: number; lng: number }) {
 function LocationCard({ l, preview }: { l: Location; preview: boolean }) {
   const url = `https://www.openstreetmap.org/?mlat=${l.lat}&mlon=${l.lng}#map=16/${l.lat}/${l.lng}`;
   const ended = !!l.live && !!l.liveUntil && new Date(l.liveUntil) < new Date();
-  const fmt = (iso?: string) => (iso ? new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "");
+  const fmt = (iso?: string) => (iso ? fmtTime(iso) : "");
   return (
     <a className="loccard" href={url} target="_blank" rel="noreferrer noopener">
       {preview ? <MapPreview lat={l.lat} lng={l.lng} /> : <span className="map off"><MapPin size={28} /></span>}

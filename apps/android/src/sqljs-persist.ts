@@ -9,7 +9,7 @@
 //        caller's `open` (e.g. sql.js open + PRAGMA quick_check) wins. A rejected candidate is renamed to <file>.corrupt-<ts> (the
 //        newest 2 are kept), never deleted. If files exist but none is usable we THROW: starting from an empty database over an
 //        unreadable archive would silently lose it. No files at all -> undefined (fresh database).
-import { closeSync, existsSync, fstatSync, ftruncateSync,  fsyncSync, openSync, readFileSync, readSync, readdirSync, renameSync, rmSync, statSync, writeSync, promises as fsp } from "node:fs";
+import { closeSync, copyFileSync, existsSync, fstatSync, ftruncateSync,  fsyncSync, openSync, readFileSync, readSync, readdirSync, renameSync, rmSync, statSync, writeSync, promises as fsp } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { createHash } from "node:crypto";
 
@@ -87,6 +87,39 @@ export function loadImage(file: string, open?: (data: Uint8Array) => void, log: 
     } catch (e) {
       errors.push(`${basename(p)}: ${(e as Error).message}`);
       if (source !== "tmp") quarantine(p); else rmSync(p, { force: true }); // a bad .tmp is just an interrupted write
+    }
+  }
+  throw new Error("database is corrupt and no usable backup exists (" + errors.join("; ") + "); the damaged files were kept as *.corrupt-*");
+}
+
+/** True when the database file is in WAL mode (header bytes 18/19 = 2): written by the native engine, which may keep newer pages in <file>-wal. */
+export function isWalFile(file: string): boolean {
+  try { const fd = openSync(file, "r"); try { const h = Buffer.alloc(20); if (readSync(fd, h, 0, 20, 0) < 20) return false; return h.subarray(0, 16).equals(MAGIC) && (h[18] === 2 || h[19] === 2); } finally { closeSync(fd); } } catch { return false; }
+}
+
+/**
+ * loadImage for an engine that works on the file itself: makes sure <file> is a usable image, without reading it into memory. Same order
+ * and rules: <file>, <file>.tmp, <file>.bak, the first with a valid header that passes `check(path)`; a bad main file / .bak is kept as *.corrupt-*.
+ */
+export function restoreFile(file: string, check: (path: string) => void, log: (m: string) => void = () => {}): "main" | "tmp" | "bak" | "new" {
+  const cands: [string, "main" | "tmp" | "bak"][] = [[file, "main"], [file + ".tmp", "tmp"], [file + ".bak", "bak"]];
+  const present = cands.filter(([p]) => existsSync(p) && statSync(p).size > 0);
+  if (!present.length) return "new";
+  const errors: string[] = [];
+  for (const [p, source] of present) {
+    try {
+      if (!fileLooksValid(p)) throw new Error("not a complete SQLite file");
+      check(p);
+      if (source === "main") rmSync(file + ".tmp", { force: true });
+      else {
+        for (const x of ["-wal", "-shm"]) if (existsSync(file + x)) quarantine(file + x); // belongs to the lost main file: replayed over another image it would corrupt it
+        if (source === "tmp") renameSync(p, file); else { copyFileSync(p, file + ".tmp"); renameSync(file + ".tmp", file); } // the .bak stays
+        log(`database restored from ${basename(p)} (the main file was ${errors.length ? "unusable" : "missing"})`);
+      }
+      return source;
+    } catch (e) {
+      errors.push(`${basename(p)}: ${(e as Error).message}`);
+      if (source !== "tmp") quarantine(p); else rmSync(p, { force: true });
     }
   }
   throw new Error("database is corrupt and no usable backup exists (" + errors.join("; ") + "); the damaged files were kept as *.corrupt-*");

@@ -145,16 +145,15 @@ LOCKED_BOOT_COMPLETED (direct boot) is not handled on purpose: data and Keystore
   Not the same as the sync media policy, which the UI reports from `navigator.connection` (`syncSetMetered`).
 
 ## SQLite on Android
-nodejs-mobile is Node 18 without `node:sqlite`; `src/sqlite-shim.ts` is aliased in by the bundle. `UNIMSG_SQLITE=auto|node|better|sqljs` (Java sets `auto`; sql.js is the effective default).
-**sql.js persistence** (`src/sqljs-persist.ts`, unit-tested by `scripts/persist-test.mjs`): tmp file + fsync + rename, previous good image kept as `.bak`, dir fsync, debounce 1.5 s plus flush on
-`$flush`/shutdown; at open the main file, an interrupted `.tmp` and the `.bak` are tried in order (header/size validation + sql.js `PRAGMA quick_check`), bad files are kept as `*.corrupt-<ts>`
-(newest 2), and if files exist but none is usable the backend REFUSES to start rather than opening an empty database.
-**Native engine evaluation** (not implemented, no code claimed): `better-sqlite3` publishes prebuilds for desktop platforms and Electron/Node ABIs only, none for Android/nodejs-mobile,
-so a build is required: `nodejs-mobile-gyp`/node-gyp with `--nodedir` = the unpacked nodejs-mobile headers (`android/app/libnode/include`), NDK clang
-(`CC=$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang`, `--arch=arm64 --target_platform=android`), output `better_sqlite3.node` placed in
-`nodejs-project/node_modules/better-sqlite3/build/Release/` (the shim already tries `require("better-sqlite3")` under `auto`). It needs the same libnode DT_NEEDED linkage as libsignal (see below),
-bundles SQLite amalgamation (fine), and for the Gradle build it is best done as a separate script producing per-ABI `.node` files copied into the assets, not through CMake. Switch when
-archives reach hundreds of MB (sql.js keeps the whole DB in RAM and copies it on every flush). Not attempted: it cannot be verified without a device and adds an ABI-matrix to maintain.
+nodejs-mobile is Node 18 without `node:sqlite`; `src/sqlite-shim.ts` is aliased in by the bundle. `UNIMSG_SQLITE=auto|node|native|sqljs` (Java sets `auto`: native, else sql.js).
+**Native engine** (`libunimsg_sqlite.so`): our N-API add-on `android/app/src/main/cpp/sqlite-addon.cpp` over the SQLite amalgamation, built by Gradle/CMake for both ABIs. The SQLite source comes from the
+npm package `better-sqlite3` (pinned in pnpm-lock.yaml; its own V8 add-on is not built or used, hence `allowBuilds: false`). `NodeRuntime.java` loads the library, the shim `process.dlopen`s it by soname.
+The databases stay on disk (WAL, `synchronous=NORMAL`) instead of in RAM (issue #119), a hard kill loses nothing that was committed. A file written by sql.js is taken over in place on the first start:
+its header and schema are checked (not `quick_check`: on 200 MB that outlasts the start-up watchdog), else `.tmp` / `.bak` is restored and the bad file kept as `*.corrupt-<ts>`. `scripts/native-sqlite-test.mjs`
+compiles the add-on for the host and tests it (part of `pnpm test`). Run on the x86_64 emulator with a 200 MB archive; arm64 is built and its symbols checked, not executed.
+**sql.js fallback** (`src/sqljs-persist.ts`, unit-tested by `scripts/persist-test.mjs`) when the add-on does not load: the whole database in memory; tmp file + fsync + rename, previous good image kept as
+`.bak`, dir fsync, debounced saves plus flush on `$flush`/shutdown; at open the main file, an interrupted `.tmp` and the `.bak` are tried in order (header/size validation + sql.js `PRAGMA quick_check`), bad
+files are kept as `*.corrupt-<ts>` (newest 2), and if files exist but none is usable the backend REFUSES to start rather than opening an empty database. It also refuses a file the native engine uses (WAL mode).
 
 ## HyperDHT ("Reach my devices from anywhere")
 Optional transport for two devices on different networks (design: https://github.com/PixelcrafterEXE/unichat/wiki/Architecture "Reach my devices from anywhere"; code `packages/sync/src/dht.ts`). On by default for a device in a paired group (user decision 2026-11-15; the Advanced switch turns it off); the `hyperdht` module is imported lazily only when the user turns it on, so the app starts and syncs normally when it cannot load.
@@ -231,7 +230,7 @@ Bugs found by running it and fixed: missing `libc++_shared.so`, `\p{L}` SyntaxEr
 ## NOT verified (needs a phone / real accounts)
 Notification posting with real messages, Reply and Mark as read actions, `$requestBatteryExemption` dialog, the UI button calling `$config`/`$requestBatteryExemption` (UI not changed here), real reboot (BOOT_COMPLETED),
 Android 15 behaviour on a physical device and OEM killers, arm64 execution (only x86_64 ran; arm64 libsignal add-on not executed), getUserMedia/file chooser, Doze, a real WhatsApp/Signal/Matrix account (providers were exercised against fakes, see the probe table), memory use of sql.js with a big archive,
-StrongBox, better-sqlite3 (not built), the `$installApk` handoff end to end (that the corrected FileProvider root really shares the file, that the system installer opens, and that the signing-certificate comparison reads an archive's certificates on a real device — it is written so that a failing check never blocks an install).
+StrongBox, the `$installApk` handoff end to end (that the corrected FileProvider root really shares the file, that the system installer opens, and that the signing-certificate comparison reads an archive's certificates on a real device — it is written so that a failing check never blocks an install).
 Also unverified: that `metered` flips on real mobile data, that `ACTION_BATTERY_LOW` / battery saver reach `PowerMonitor`
 and pause the avatar warm-up, and that the crash-loop backoff waits and gives up as described (only the TypeScript decision and the control calls are tested).
 
@@ -243,7 +242,7 @@ and pause the avatar warm-up, and that the crash-loop backoff waits and gives up
 4. The crash-loop backoff (see "Backend crash-loop backoff") was never seen working on a device: the timings and the give-up notification are untested.
 
 ## Device sync on the phone (packages/sync)
-- **Engine:** the Android bundle aliases `node:sqlite` to `src/sqlite-shim.ts` (sql.js); `sync.db` uses the same shim as the message store (no extra work). All primitives sync needs exist in Node 18 (X25519, ChaCha20-Poly1305 with AAD, HKDF, scrypt, HMAC). `pnpm --filter @unimsg/sync test:node18` (needs `SMOKE_NODE=/path/to/node18`) runs the whole sync suite, including two Hubs pairing over loopback and a snapshot transfer, under Node 18 with sql.js.
+- **Engine:** the Android bundle aliases `node:sqlite` to `src/sqlite-shim.ts`; `sync.db` uses the same shim as the message store (no extra work). All primitives sync needs exist in Node 18 (X25519, ChaCha20-Poly1305 with AAD, HKDF, scrypt, HMAC). `pnpm --filter @unimsg/sync test:node18` (needs `SMOKE_NODE=/path/to/node18`) runs the whole sync suite, including two Hubs pairing over loopback and a snapshot transfer, under Node 18 with sql.js.
 - **Listener:** the backend does not listen unless pairing is open or "Sync over the network" is on. A phone can stay dial-only (it connects out to the desktop); that needs no native change. Staying reachable needs the foreground service to be alive.
 - **Pairing without firewall changes (2026-11-14):** the phone has no inbound firewall, so it is usually the reachable side. When its "Add a device" screen shows a code, the nodejs-mobile backend (same process as the app, no foreground service needed beyond the open screen) listens on the LAN interfaces on port 45045 (fallback 45046-45052), and a laptop that has only the code finds it with a probe of its own /24 (outbound only). When the phone types a code instead, it dials out (code, QR addresses, mDNS, subnet probe, all in parallel). Needs no multicast and no inbound access to the laptop. Caveat: `os.networkInterfaces()` throws on some Android versions; the sync package then sees no interface (no listen address, no probe) and only "type its address too" works: check on the phone, not verified yet.
 - **mDNS needs a `WifiManager.MulticastLock`:** done in `MainActivity` (acquired in `onStart`, released in `onStop`, permissions `ACCESS_WIFI_STATE` + `CHANGE_WIFI_MULTICAST_STATE` in the manifest), so "nearby devices" works while the app is open. In the background (service only) multicast is still dropped; pairing by typing only the code (subnet probe), or scanning the QR code, works without multicast. On the phone (2026-11-14) the lock is acquired (WifiService logs acquireMulticastLock) and Sync devices shows "nearby: nothing yet" because the laptop firewall drops UDP 5353 / TCP 45021; discovery itself still unverified.

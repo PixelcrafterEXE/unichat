@@ -690,6 +690,7 @@ button.quote.linkquote { display: block; border-width: 0 0 0 3px; border-style: 
 .fn { overflow: hidden; } .fn .mid { display: flex; min-width: 0; font-weight: 600; white-space: pre; overflow: hidden; } .fn .mh { overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 0 1 auto; } .fn .mt { flex: none; }
 .fn small { font-size: 12px; line-height: 1.3; } .fn b { font-weight: 600; }
 .filecard > svg { flex: none; }
+.fileopen { display: flex; align-items: center; gap: 4px; min-width: 0; max-width: 100%; } .fileopen .filecard { flex: 1 1 auto; min-width: 0; } .fileopen > .icon { flex: none; padding: 8px; }
 /* timeline details */
 .daysep { margin: 14px 16px 2px; font-size: 12px; font-weight: 600; }
 .bubbles .daysep span { padding: 2px 12px; }

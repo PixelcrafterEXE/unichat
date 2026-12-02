@@ -8,11 +8,11 @@ import { X } from "./icons";
 import { setToken } from "./api";
 import { UpdateBanner } from "./Updates";
 import { useSyncReceiving } from "./SyncPanel";
-import { Avatar, notificationIcon, ProviderIcon, ProviderStack, SpaceIcon, core, initials, isCoarse, loadSet, lpHandlers, type LPState, loadSettings, saveSet, saveSettings, useLongPress, presenceText, setDateFormat, type Settings } from "./util";
+import { Avatar, notificationIcon, ProviderIcon, ProviderStack, SpaceIcon, core, initials, isCoarse, loadSet, lpHandlers, type LPState, loadSettings, saveSet, saveSettings, useLongPress, presenceText, setTimeFormat, setDateFormat, type Settings } from "./util";
 import { ChatRow, type RowApi } from "./ChatRow";
 import { ChatFilterBar, activeCount, isOnline, matchesFilters, normFilters, type ChatFilters } from "./ChatFilters";
 import { VList } from "./VList";
-import Conversation from "./Conversation";
+import Conversation, { stageForChat } from "./Conversation";
 import type { GGroup, GHit } from "./GlobalSearch";
 // heavy, rarely-open screens load on first use (own chunks; Suspense shows nothing while they arrive)
 const GlobalSearch = lazy(() => import("./GlobalSearch"));
@@ -28,7 +28,7 @@ import type { PlaceInfo } from "./Panels";
 import { DisappearBadge } from "./Disappearing";
 import { ChevronDown, ChevronRight, FolderInput, FolderPlus, ArrowUp, ArrowDown, Folder, GitMerge, Unlink, LogOut, Info as InfoIcon, Trash2, Archive, ArchiveRestore, MoreHorizontal, Pin, PinOff, MarkRead, CloudOff, Pencil, Bell, Hash, BellOff, ChevronLeft, Info, Lock, Menu, MessageCircle, Search, Settings as SettingsIcon, SquarePen, Plus, FolderMinus, Tag, Palette, ListPlus } from "./icons";
 import { CaptchaModal } from "./Captcha";
-import { ProfileModal, PersonModal, ArchivedSpacesModal, PopMenu, SpaceInfoModal, ConfirmModal, AddMembersModal, AddMenuModal, CommunityModal, AddAccount, LoginModal, NewChatModal, Lightbox, QuickSwitcher, RenameModal, MergeModal, FolderModal, MoveModal } from "./Modals";
+import { ProfileModal, PersonModal, ArchivedSpacesModal, PopMenu, SpaceInfoModal, ConfirmModal, AddMembersModal, AddMenuModal, CommunityModal, AddAccount, LoginModal, ForwardModal, NewChatModal, Lightbox, QuickSwitcher, RenameModal, MergeModal, FolderModal, MoveModal } from "./Modals";
 
 const RANK = ["failed", "sending", "sent", "delivered", "read"]; // delivery status only ever moves forward
 const HOME = "home"; // pseudo-space holding personal chats (DMs & ad-hoc groups)
@@ -90,7 +90,7 @@ export default function App() {
   const [dialog, setDialog] = useState<"archived" | "addmenu" | "add" | "createspace" | "joinspace" | "newchat">();
   const [settingsOpen, setSettingsOpen] = useState(() => q.has("settings") || initSyncLink());
   const [settings, setSettings] = useState<Settings>(loadSettings);
-  setDateFormat(settings.dateFormat); // every date the render below writes goes through the one formatter in util.tsx
+  setTimeFormat(settings.timeFormat); setDateFormat(settings.dateFormat); // every date the render below writes goes through the one formatter in util.tsx
   const [panel, setPanel] = useState<"info" | "search" | undefined>(q.has("search") ? "search" : q.has("info") ? "info" : undefined); // right sidebar
   const info = panel === "info";
   const setInfo = (v: boolean) => setPanel(v ? "info" : undefined);
@@ -200,6 +200,21 @@ export default function App() {
     return () => { removeEventListener("unimsg-open-chat", open); removeEventListener("unimsg-back", back); };
   }, []);
   useEffect(() => { const f = () => setSettingsOpen(true), n = (e: Event) => offerSyncLink((e as CustomEvent).detail?.url); addEventListener("unichat-sync-link", f); addEventListener("unimsg-sync-link", n); return () => { removeEventListener("unichat-sync-link", f); removeEventListener("unimsg-sync-link", n); }; }, []);
+  // Android: text or files shared from another app. A quick option names the chat; otherwise the user picks one. It only fills the composer.
+  const [shareIn, setShareIn] = useState<{ text?: string; files: File[] }>();
+  const shareTo = (id0: string, s: { text?: string; files: File[] }) => { const id = chatsRef.current.find((c) => c.id === id0)?.mergedInto ?? id0; setShareIn(undefined); stageForChat(id, s); openRef2.current(id); };
+  useEffect(() => {
+    if (!(window as any).UnimsgNative || !listReady) return;
+    const take = async () => {
+      const r = await core.call("$takeShare", {}).catch(() => null); if (!r) return;
+      if (r.error) alert(r.error);
+      const files = ((r.files ?? []) as { name: string; mime: string; dataBase64: string }[]).map((f) => { const bin = atob(f.dataBase64), u8 = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i); return new File([u8], f.name, { type: f.mime }); });
+      const s = { text: typeof r.text === "string" ? r.text : undefined, files }; if (!s.text && !files.length) return;
+      const to = r.chatId && chatsRef.current.find((c) => c.id === r.chatId && !c.readOnly && !c.offline);
+      if (to) shareTo(to.id, s); else setShareIn(s);
+    };
+    void take(); addEventListener("unimsg-share-in", take); return () => removeEventListener("unimsg-share-in", take);
+  }, [listReady]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if ((window as any).UnimsgNative) core.call("$config", { notifyContent: settings.notifyContent }).catch(() => {}); }, [settings.notifyContent]);
   useEffect(() => { if ((window as any).UnimsgNative) core.call("$config", { keepAlive: settings.keepAlive }).catch(() => {}); }, [settings.keepAlive]);
 
@@ -865,6 +880,7 @@ export default function App() {
       {dialog === "addmenu" && <AddMenuModal providers={providers} accounts={accounts} onClose={() => setDialog(undefined)} onPick={(w) => setDialog(w)} />}
       {(dialog === "createspace" || dialog === "joinspace") && <CommunityModal mode={dialog === "createspace" ? "create" : "join"} providers={providers} accounts={accounts} onClose={() => setDialog(undefined)}
         onDone={async (sp) => { setDialog(undefined); await refresh(); pick(sp.id); }} />}
+      {shareIn && <ForwardModal title="Share to…" chats={[...chats].filter((c) => !c.mergedInto && !c.readOnly && !c.offline && !c.request && !c.archived).sort((a, b) => (b.lastMessageAt ?? "").localeCompare(a.lastMessageAt ?? ""))} onPick={(c) => shareTo(c.id, shareIn)} onClose={() => setShareIn(undefined)} />}
       {dialog === "newchat" && <NewChatModal providers={providers} accounts={accounts} chats={chats} onClose={() => setDialog(undefined)}
         onDone={async (c) => { setDialog(undefined); await refresh(); openChat(c.id); }} />}
       {confirmBox && <ConfirmModal {...confirmBox} onClose={() => setConfirmBox(undefined)} />}

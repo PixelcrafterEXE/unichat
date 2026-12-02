@@ -16,4 +16,5 @@ allowBuilds:
   esbuild: true        # postinstall only verifies the platform binary
   protobufjs: true     # postinstall only records the version scheme
   '@whiskeysockets/baileys': false  # git-hosted libsignal fork, patched; nothing to build
+  better-sqlite3: false             # apps/android only takes the SQLite source (deps/sqlite3) from it; its own add-on is not built
   electron-winstaller: false        # Windows installer helper, not used on Linux

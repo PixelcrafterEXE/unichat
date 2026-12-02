@@ -65,6 +65,7 @@ public class MainActivity extends BridgeActivity {
 
         openChatFrom(getIntent());
         syncLinkFrom(getIntent());
+        shareFrom(getIntent());
         survivRendererLoss();
     }
 
@@ -87,14 +88,16 @@ public class MainActivity extends BridgeActivity {
                 NodeBridge.get().noteRendererGone(crashed);
                 main.post(() -> {
                     if (isFinishing() || isDestroyed()) return;
-                    if (recent >= 3) finish(); else recreate();
+                    if (recent >= 3) { finish(); return; }
+                    android.widget.Toast.makeText(getApplicationContext(), "The screen was restarted to free memory", android.widget.Toast.LENGTH_LONG).show();
+                    recreate();
                 });
                 return true; // handled: Android must not kill the app (and the backend with it)
             }
         });
     }
 
-    @Override protected void onNewIntent(Intent intent) { super.onNewIntent(intent); setIntent(intent); openChatFrom(intent); syncLinkFrom(intent); }
+    @Override protected void onNewIntent(Intent intent) { super.onNewIntent(intent); setIntent(intent); openChatFrom(intent); syncLinkFrom(intent); shareFrom(intent); }
 
     @Override public void onStart() {
         super.onStart(); NodeBridge.get().setUiForeground(true); acquireMulticast();
@@ -168,6 +171,13 @@ public class MainActivity extends BridgeActivity {
         if (u == null || !"unichat-sync".equals(u.getScheme()) || !"pair".equals(u.getHost())) return;
         NodeBridge.get().openSyncLink(u.toString());
         i.setData(null); // handled once (not again after a rotation / recreate)
+    }
+
+    /** Something shared from another app. Handled once: not again after a rotation, and not when the old task is reopened from the recent apps. */
+    private void shareFrom(Intent i) {
+        if (i == null || !(Intent.ACTION_SEND.equals(i.getAction()) || Intent.ACTION_SEND_MULTIPLE.equals(i.getAction()))) return;
+        if ((i.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0) app.unimsg.android.node.ShareIn.accept(this, i);
+        setIntent(new Intent(this, MainActivity.class));
     }
 
     public static Intent openChatIntent(android.content.Context c, String chatId) {

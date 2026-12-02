@@ -18,6 +18,7 @@ import { startBackend, backendReady } from "@unimsg/host";
 import { prepareSqlite, flushSqlite } from "./sqlite-shim.js";
 import { LineReader, encode, PROTOCOL_VERSION, type Frame, type NotifyContent, type Request } from "./bridge-protocol.js";
 import { buildNotification, cachedSnapshot, PostedNotifications, withAvatar, type Snapshot } from "./notify.js";
+import { pickTargets, type TargetChat } from "./share-targets.js";
 import { WarmPause, type HostConditions } from "./warm-pause.js";
 
 declare const __UNICHAT_VERSION__: string; // esbuild define (scripts/build-backend-bundle.mjs)
@@ -68,11 +69,31 @@ hub.subscribe((event, data: any) => {
       if (n) return withAvatar(n, notifyContent, (id) => hub.call("avatar", { kind: "chat", id }) as Promise<{ dataBase64?: string; mime?: string } | null>, avatarCache).then((m) => { posted.posted(m.chatId); send({ ctl: "notify", ...m }); });
     }).catch(() => {});
   }
+  if (event === "message" && data?.fromMe && !data.historical) refreshTargets(5_000); // you wrote somewhere
+  else if ((event === "chats-changed" || event === "accounts-changed") && Date.now() - targetsAt > 10 * 60_000) { targetsAt = Date.now(); refreshTargets(20_000); }
   if (event === "chats-changed") clearReadNotifications(); // read here, by the notification action, or on another device through sync
   if (event === "accounts-changed" || event === "account" || event === "sync-devices") reportState();
   if (event === "error") console.warn("[unimsg] error", JSON.stringify({ account: data?.id ?? data?.accountId, code: data?.code, message: data?.message, fatal: data?.fatal }));
   if (event === "account") console.log("[unimsg] account", data?.id, data?.state, data?.detail ?? "");
 });
+
+/** Quick options of Android's share sheet: refreshed after start-up, after you sent something and when chats change (at most every 10 minutes for that). */
+let targetsTimer: NodeJS.Timeout | undefined, targetsAt = 0, targetsSent = "";
+function refreshTargets(delayMs: number) {
+  clearTimeout(targetsTimer);
+  targetsTimer = setTimeout(async () => {
+    targetsAt = Date.now();
+    try {
+      await up;
+      const mode = notifyContent, snap = mode === "hidden" ? undefined : (await hub.call("snapshot", {})) as { chats?: TargetChat[] };
+      const list = await pickTargets(snap?.chats ?? [], mode, (id) => hub.call("history", { chatId: id, limit: 40, local: true }) as Promise<any[]>);
+      const full = await Promise.all(list.map((t) => withAvatar(t, mode, (id) => hub.call("avatar", { kind: "chat", id }) as Promise<{ dataBase64?: string; mime?: string } | null>, avatarCache)));
+      if (mode !== notifyContent) return refreshTargets(500); // changed while we were looking
+      const key = JSON.stringify(full); if (key === targetsSent || !client) return;
+      targetsSent = key; send({ ctl: "share-targets", list: full });
+    } catch { /* next time */ }
+  }, delayMs);
+}
 
 /** Tells the native side how many accounts exist (boot receiver: only restart the service when there is something to keep connected). */
 let stateTimer: NodeJS.Timeout | undefined;
@@ -103,7 +124,7 @@ async function control(method: string, p: any): Promise<unknown> {
       return {};
     }
     case "$config":
-      if (["full", "sender", "hidden"].includes(p?.notifyContent)) notifyContent = p.notifyContent;
+      if (["full", "sender", "hidden"].includes(p?.notifyContent)) { notifyContent = p.notifyContent; targetsSent = ""; refreshTargets(notifyContent === "hidden" ? 0 : 20_000); } // hidden: the names go at once
       if (typeof p?.keepAlive === "boolean") keepAlive = p.keepAlive; // informational here; the native side acts on it
       return {};
     case "$reply": {

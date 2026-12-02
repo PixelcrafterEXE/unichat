@@ -27,6 +27,7 @@ public final class NodeRuntime {
     static { System.loadLibrary("c++_shared"); System.loadLibrary("node"); System.loadLibrary("unimsg-node");
         // libsignal add-on (Signal provider): present only when built with scripts/build-libsignal-android.sh. Loaded here so the later process.dlopen("libsignal_client_node.so") in Node finds it by soname
         // (the APK keeps native libs uncompressed inside the APK, there is no nativeLibraryDir file to open by path).
+        try { System.loadLibrary("unimsg_sqlite"); } catch (UnsatisfiedLinkError e) { Log.w(TAG, "native SQLite not loaded, the backend falls back to sql.js", e); }
         try { System.loadLibrary("signal_client_node"); } catch (UnsatisfiedLinkError e) { Log.i(TAG, "no libsignal add-on in this build: Signal unavailable"); }
         // HyperDHT add-ons ("Reach my devices from anywhere"): present only when built with scripts/build-hyperdht-android.sh; node's process.dlopen("libudx_native.so") then finds them by soname.
         // Missing or unloadable = the feature says "not available on this platform", nothing else changes.

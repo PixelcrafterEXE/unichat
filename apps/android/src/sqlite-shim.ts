@@ -4,16 +4,17 @@
 // Why: nodejs-mobile ships Node 18.x, which has no `node:sqlite` (added in Node 22.5). Engines, tried in this order
 // (override with UNIMSG_SQLITE=node|better|sqljs):
 //   1. node    – the real `node:sqlite`, if the runtime has it (a future nodejs-mobile based on Node >= 22.13).
-//   2. better  – `better-sqlite3`, a native add-on. Requires cross-compiling it for android with nodejs-mobile-gyp
-//                (see README). Not bundled; resolved at run time from nodejs-project/node_modules.
-//   3. sqljs   – sql.js (SQLite compiled to WebAssembly). No native build step. The whole database lives in memory and is
-//                written to disk (tmp+fsync+rename, previous image kept as .bak, corruption fallback: sqljs-persist.ts) shortly after every change, on pause / low memory and on shutdown. Fine for a first bring-up;
-//                the cost is RAM = database size and up to FLUSH_MS of changes lost on a hard kill.
+//   2. native  – libunimsg_sqlite.so, our N-API add-on over the SQLite amalgamation (android/app/src/main/cpp/sqlite-addon.cpp, built by
+//                Gradle/CMake). Ordinary SQLite on the file (WAL): the databases are not held in memory (issue #119).
+//   3. sqljs   – sql.js (SQLite compiled to WebAssembly), the fallback when the add-on does not load. The whole database lives in memory
+//                and is written to disk (tmp+fsync+rename, previous image kept as .bak, corruption fallback: sqljs-persist.ts) shortly
+//                after every change, on pause / low memory and on shutdown: RAM = database size, up to FLUSH_MS of changes lost on a hard kill.
+// Both engines use the same file. native -> sqljs is refused while the file is in WAL mode (sql.js cannot read a WAL).
 import { createRequire } from "node:module";
-import { readFileSync, existsSync, chmodSync } from "node:fs";
+import { readFileSync, existsSync, chmodSync, statSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { CHUNK, chunkHashes, diffChunks, loadImage, recoverJournal, refreshBackup, saveIncremental, writeImage, writeImageAsync } from "./sqljs-persist.js";
+import { CHUNK, chunkHashes, diffChunks, isWalFile, loadImage, recoverJournal, refreshBackup, restoreFile, saveIncremental, writeImage, writeImageAsync } from "./sqljs-persist.js";
 import { plog } from "./perflog.js";
 
 type SqlValue = string | number | bigint | null | Uint8Array;
@@ -50,7 +51,48 @@ let chosen: string | undefined;
 function pick(want: string): string {
   if (want !== "auto") return want;
   if (process.getBuiltinModule?.("node:sqlite")) return "node";
-  try { req("better-sqlite3"); return "better"; } catch { return "sqljs"; }
+  if (nativeAddon()) return "native";
+  return "sqljs";
+}
+
+interface Native { open(file: string): unknown; close(h: unknown): void; exec(h: unknown, sql: string): void; all(h: unknown, sql: string, p: SqlValue[], max: number): unknown[]; run(h: unknown, sql: string, p: SqlValue[]): [number, number]; version: string }
+let addon: Native | undefined, addonTried = false;
+/** The add-on: NodeRuntime.java loaded it by soname before node started, dlopen then returns the mapped library. UNIMSG_SQLITE_NODE names a file (tests). */
+function nativeAddon(): Native | undefined {
+  if (addonTried) return addon;
+  addonTried = true;
+  for (const f of [process.env.UNIMSG_SQLITE_NODE, ...(process.platform === "android" ? ["libunimsg_sqlite.so"] : [])]) {
+    if (!f) continue;
+    const m = { exports: {} as any };
+    try { (process as any).dlopen(m, f); addon = m.exports as Native; return addon; } catch (e) { console.warn("[unimsg] native SQLite not available:", (e as Error)?.message); }
+  }
+  return undefined;
+}
+
+class NativeEngine implements Engine {
+  private h: unknown;
+  constructor(file: string) {
+    const n = nativeAddon(); if (!n) throw new Error("native SQLite is not available");
+    const t0 = Date.now(), log = (m: string) => console.warn("[unimsg] sqlite:", m);
+    if (file === ":memory:" || file === "") { this.h = n.open(file); return; }
+    recoverJournal(file, log); // a save of the sql.js engine that a crash interrupted
+    // Written by sql.js (no WAL yet)? Checked once: header, size and schema. WAL files recover by themselves. NOT quick_check: it reads the
+    // whole file from flash, and on a 200 MB archive the start-up watchdog restarted the app before it was done, every time.
+    const size = existsSync(file) ? statSync(file).size : 0, first = !isWalFile(file);
+    const check = (f: string) => { const h = n.open(f); try { n.all(h, "SELECT name FROM sqlite_master", [], 0); } finally { n.close(h); } };
+    if (first) restoreFile(file, check, log); // main, else an interrupted .tmp, else .bak; throws when files exist but none is usable
+    this.h = n.open(file);
+    plog("sqlite-open", { file: basename(file), bytes: size, checked: first, ms: Date.now() - t0 });
+  }
+  exec(sql: string) { nativeAddon()!.exec(this.h, sql); }
+  prepare(sql: string): Statement {
+    const n = nativeAddon()!, h = this.h;
+    return {
+      all: (...p) => n.all(h, sql, p, 0), get: (...p) => n.all(h, sql, p, 1)[0], iterate: (...p) => n.all(h, sql, p, 0),
+      run: (...p) => { const [changes, lastInsertRowid] = n.run(h, sql, p); return { changes, lastInsertRowid }; },
+    };
+  }
+  close() { nativeAddon()!.close(this.h); }
 }
 
 class SqlJsEngine implements Engine {
@@ -59,6 +101,7 @@ class SqlJsEngine implements Engine {
     // corruption-aware load: main file, then an interrupted write's .tmp, then the .bak copy (see sqljs-persist.ts). Throws when files
     // exist but none is usable, so the backend refuses to start instead of silently opening an empty archive.
     const t0 = Date.now();
+    if (isWalFile(file)) throw new Error("this archive was last used by the native SQLite engine, which is missing in this build; sql.js cannot open it without losing the newest changes");
     recoverJournal(file, (m) => console.warn("[unimsg] sqlite:", m));
     let kept: any; // the validated database is kept: opening a second copy of a 160 MB image only to run quick_check cost 160 MB of RAM for good (wasm memory never shrinks)
     const loaded = loadImage(file, (data) => {
@@ -169,7 +212,7 @@ export class DatabaseSync {
   constructor(file: string) {
     const kind = chosen ?? pick((process.env.UNIMSG_SQLITE ?? "auto").toLowerCase());
     if (kind === "node") this.e = new (process.getBuiltinModule("node:sqlite") as any).DatabaseSync(file);
-    else if (kind === "better") { const D = req("better-sqlite3"); this.e = new D(file) as Engine; }
+    else if (kind === "native") this.e = new NativeEngine(file);
     else if (kind === "sqljs") { if (!sqlJs) throw new Error("call prepareSqlite() before opening a database (sql.js needs async init)"); this.e = new SqlJsEngine(file); }
     else throw new Error(`unknown UNIMSG_SQLITE engine: ${kind}`);
     if (kind === "sqljs") try { chmodSync(file, 0o600); } catch { /* not written yet */ }

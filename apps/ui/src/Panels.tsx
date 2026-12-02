@@ -16,7 +16,7 @@ import { MediaGallery, VideoCover, type MediaTab } from "./MediaGallery";
 import { Marked } from "./GlobalSearch";
 import { DisappearingSetting } from "./Disappearing";
 import { UpdatesSection, updatesNav } from "./Updates";
-import { Avatar, ProviderIcon, SpaceIcon, core, fmtBytes, fmtTime, forgetAvatar, fmtDate, DATE_FORMATS, type DateFormat, fmtDateTime, presenceText, squareImage, useAttachment, type Settings } from "./util";
+import { Avatar, ProviderIcon, SpaceIcon, core, fmtBytes, fmtTime, forgetAvatar, fmtDate, DATE_FORMATS, TIME_FORMATS, type DateFormat, type TimeFormat, fmtDateTime, presenceText, squareImage, useAttachment, type Settings } from "./util";
 
 function Thumb({ chat, m, a, onJump }: { chat: Chat; m: Message; a: Attachment; onJump: (m: Message) => void }) {
   const video = a.kind === "video";
@@ -274,7 +274,8 @@ export function SettingsPage({ loading, accounts, providers, settings, onChange,
 <h2>Appearance</h2>
           <label className="row"><span><b>Theme</b></span><select value={settings.theme} onChange={(e) => set("theme", e.target.value as Settings["theme"])}><option value="dark">Dark</option><option value="light">Light</option><option value="system">Follow system</option></select></label>
           <label className="row"><span><b>Message style</b><small className="rowhint">Bubbles show your messages on the right, like WhatsApp; Flat lists everything on the left, like Discord.</small></span><select value={settings.messageStyle} onChange={(e) => set("messageStyle", e.target.value as Settings["messageStyle"])}><option value="bubbles">Bubbles</option><option value="flat">Flat</option></select></label>
-          <label className="row"><span><b>Date format</b><small className="rowhint">How dates are written in the chat, search and info panels. Times always follow your system.</small></span><select id="dateFormat" value={settings.dateFormat ?? "system"} onChange={(e) => set("dateFormat", e.target.value as DateFormat)}>{DATE_FORMATS.map(([k, l]) => <option key={k} value={k}>{l}{k === "system" ? "" : ` (${fmtDate(new Date(2026, 10, 16), {}, k)})`}</option>)}</select></label>
+          <label className="row"><span><b>Date format</b><small className="rowhint">How dates are written in the chat, search and info panels.</small></span><select id="dateFormat" value={settings.dateFormat ?? "system"} onChange={(e) => set("dateFormat", e.target.value as DateFormat)}>{DATE_FORMATS.map(([k, l]) => <option key={k} value={k}>{l}{k === "system" ? "" : ` (${fmtDate(new Date(2026, 10, 16), {}, k)})`}</option>)}</select></label>
+          <label className="row"><span><b>Time format</b><small className="rowhint">How times are written. System default follows your language.</small></span><select id="timeFormat" value={settings.timeFormat ?? "system"} onChange={(e) => set("timeFormat", e.target.value as TimeFormat)}>{TIME_FORMATS.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></label>
           <label className="toggle"><span><b>Show communities with only one chat as a normal chat</b><small>A community that holds just one chat gets no entry in the left bar; its chat is listed under Personal. Chats you moved into a folder count too.</small></span>
             <input type="checkbox" id="collapseSingle" checked={collapse} onChange={(e) => { setCollapse(e.target.checked); core.call("setSetting", { key: "collapseSingleChatCommunities", value: e.target.checked }).catch(() => setCollapse(!e.target.checked)); }} /><i /></label>
         </div>}

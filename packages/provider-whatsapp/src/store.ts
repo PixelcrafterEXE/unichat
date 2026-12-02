@@ -42,6 +42,8 @@ export interface StoredMsg {
   /** Epoch ms, for ordering. */
   ts: number;
   att?: Record<string, AttDesc>;
+  /** id of the HD copy WhatsApp sent as a message of its own, folded into this one (see foldHd) */
+  hdId?: string;
 }
 export interface StoredChat {
   id: string; kind: ChatKind; name?: string;

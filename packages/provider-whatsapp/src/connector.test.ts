@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { CoreEvent } from "@unimsg/core";
-import factory from "./index.js";
+import factory, { noteStanza } from "./index.js";
 import { encryptVote } from "./poll.js";
 import { optionId } from "./map.js";
 
@@ -639,6 +639,49 @@ function resendSetup() {
   return { ...t, p, asked, handlers };
 }
 const cipher = (chat: string, id: string, part?: string) => ({ key: { remoteJid: chat, id, fromMe: false, ...(part ? { participant: part } : {}) }, messageTimestamp: 30, messageStubType: proto.WebMessageInfo.StubType.CIPHERTEXT });
+
+test("a picture sent in HD (standard + HD copy) is one message that carries the HD file; an HD copy without its parent stays visible", () => {
+  const { p, events, done } = setup();
+  const T = proto.MessageAssociation.AssociationType, P = proto.ContextInfo.PairedMediaType, chat = "4966@s.whatsapp.net";
+  const img = (id: string, w: number, info: object, ctx?: object, jpegThumbnail?: Uint8Array) => ({ key: { remoteJid: chat, id, fromMe: false }, messageTimestamp: 30, message: { imageMessage: { mimetype: "image/jpeg", width: w, height: w, mediaKey: new Uint8Array([w & 255]), directPath: "/" + id, caption: "look", ...(jpegThumbnail ? { jpegThumbnail } : {}), ...(ctx ? { contextInfo: ctx } : {}) }, messageContextInfo: info } });
+  const assoc = (parent: string) => ({ messageAssociation: { associationType: T.HD_IMAGE_DUAL_UPLOAD, parentMessageKey: { id: parent, remoteJid: chat, fromMe: false } } });
+  try {
+    p.intake(img("sd", 1200, {}, { pairedMediaType: P.SD_IMAGE_PARENT }, new Uint8Array([1, 2])), true);
+    assert.equal(p.intake(img("hd1", 3000, assoc("sd")), true), undefined);
+    const s = p.store.find(chat, "sd")!;
+    assert.equal(p.store.find(chat, "hd1"), undefined, "no message of its own");
+    assert.equal(s.m.attachments!.length, 1); assert.equal(s.m.attachments![0]!.width, 3000); assert.ok(s.m.attachments![0]!.thumbnailDataUrl, "keeps the preview");
+    assert.equal(s.att![s.m.attachments![0]!.id]!.directPath, "/hd1"); assert.equal(s.m.text, "look");
+    assert.equal(events.filter((e) => e.type === "message").length, 1);
+    assert.equal(events.filter((e) => e.type === "message-update").length, 1);
+    assert.equal(p.store.data.chats[chat]?.unread, 1, "counted once");
+    p.intake(img("hd1", 3000, assoc("sd")), true); // delivered again
+    assert.equal(events.filter((e) => e.type === "message-update").length, 1);
+    p.intake({ key: { remoteJid: chat, id: "rv", fromMe: false }, messageTimestamp: 31, message: { protocolMessage: { type: proto.Message.ProtocolMessage.Type.REVOKE, key: { id: "hd1", remoteJid: chat, fromMe: false } } } }, true);
+    assert.equal(p.store.find(chat, "hd1"), undefined, "revoking the copy leaves no tombstone");
+    p.intake(img("sd2", 1200, {}), true); p.intake(img("hd2", 3000, {}, { pairedMediaType: P.HD_IMAGE_CHILD, stanzaId: "sd2" }), true);
+    assert.equal(p.store.find(chat, "hd2"), undefined, "named through the context info");
+    p.intake(img("hd3", 3000, assoc("unknown")), true); assert.ok(p.store.find(chat, "hd3"), "parent unknown: shown");
+    p.intake(img("plain", 3000, {}), true); assert.ok(p.store.find(chat, "plain"), "an ordinary picture is untouched");
+  } finally { done(); }
+});
+
+test("reactions never count as messages: encrypted ones (communities) and ones that fail to decrypt leave no message and no unread", async () => {
+  const { p, events, done } = resendSetup();
+  try {
+    p.intake({ key: { remoteJid: G, id: "er1", fromMe: false, participant: CREATOR }, messageTimestamp: 30, message: { encReactionMessage: { encPayload: new Uint8Array([1]) } } }, true);
+    noteStanza({ attrs: { id: "er2", from: G, participant: CREATOR, type: "reaction" }, content: [{ tag: "enc", attrs: { type: "skmsg" } }] } as never);
+    p.intake(cipher(G, "er2", CREATOR), true);
+    assert.equal(p.store.find(G, "er1"), undefined); assert.equal(p.store.find(G, "er2"), undefined);
+    assert.ok(!p.store.data.chats[G]?.unread); assert.equal(events.filter((e) => e.type === "message").length, 0); assert.equal(p.resend.size(), 0);
+    noteStanza({ attrs: { id: "tx1", from: G, participant: CREATOR, type: "text" }, content: [] } as never);
+    p.intake(cipher(G, "tx1", CREATOR), true);
+    assert.match(p.store.find(G, "tx1")!.m.text, WAIT_RE); assert.equal(p.store.data.chats[G]?.unread, 1, "a real message still counts");
+    const { isRealMessage } = await import("@whiskeysockets/baileys/lib/Utils/process-message.js" as string);
+    assert.equal(isRealMessage({ key: {}, message: { encReactionMessage: { encPayload: new Uint8Array([1]) } } }, ""), false, "Baileys does not count it either");
+    assert.equal(isRealMessage({ key: {}, message: { conversation: "hi" } }, ""), true);
+  } finally { done(); }
+});
 
 test("each undecryptable message gets a placeholder and exactly one resend request", async () => {
   const { p, asked, done } = resendSetup();
