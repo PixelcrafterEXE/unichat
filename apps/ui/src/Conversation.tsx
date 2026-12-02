@@ -8,7 +8,7 @@ import { hasMarkup } from "./markup";
 import { withThreadLinks } from "./threadlinks";
 import { placeholderNotice, withOldWaitingGivenUp } from "./waiting";
 import { RichText } from "./RichText";
-import { canOpenFiles, openAttachment, copyText, downloadText, icsOf, vcardOf, Avatar, CustomEmoji, Linkified, ProviderIcon, QUICK, isCoarse, sq, useLongPress, Ticks, color, core, dayLabel, fmtBytes, fmtDateTime, fmtTime, kindOf, loadAttachment, toBase64, useAttachment, useNearView, type Settings } from "./util";
+import { wireAttachment, canOpenFiles, openAttachment, copyText, downloadText, icsOf, vcardOf, Avatar, CustomEmoji, Linkified, ProviderIcon, QUICK, isCoarse, sq, useLongPress, Ticks, color, core, dayLabel, fmtBytes, fmtDateTime, fmtTime, kindOf, loadAttachment, useAttachment, useNearView, type Settings } from "./util";
 import { MoreHorizontal, Camera, Check, ChevronDown, Calendar, Clock3, Phone, ShoppingBag, List as ListIcon, CreditCard, ExternalLink, Users as UsersIcon, MousePointerClick, FileQuestion, BarChart3, CheckCircle2, Circle, CheckSquare, Square, Info, LogOut, MessageSquareWarning, RotateCcw, ArrowDown, AlertCircle, Ban, Copy, Download, FileText, Forward, ImageIcon, MapPin, Mic, Paperclip, Pencil, Play, Plus, Reply, SendHorizontal, Smile, SmilePlus, Trash2, User, X } from "./icons";
 import { ReactorsModal, loadMembers, useNames } from "./Reactors";
 import type { VoiceClip } from "./Voice";
@@ -486,14 +486,19 @@ function Composer({ chat, target, viaSelect, caps, settings, reply, editing, kno
     const full = { chatId: target.id, replyToMessageId: reply?.id, ...(reply && !chat.mergeMembers && reply.chatId !== target.id ? { replyToChatId: reply.chatId } : {}), clientId: newClientId(), ...payload } as any; // a quote from another chat: a private reply
     // show it right away (pending); the real message replaces it when the backend answers (App matches by chat + text, or by this id)
     const pid = "pend-" + full.clientId;
+    const shown: (string | undefined)[] = (full.attachments ?? []).map((a: any) => (a.kind === "image" && a.blob ? URL.createObjectURL(a.blob) : undefined));
     onSent({ id: pid, chatId: target.id, sender: "You", senderId: "me", fromMe: true, status: "sending", time: new Date().toISOString(), text: full.text ?? "", location: full.location, contacts: full.contacts,
       replyTo: reply && reply.id === full.replyToMessageId ? { messageId: reply.id, sender: reply.sender, textPreview: reply.text.slice(0, 80) || "Attachment" } : undefined,
-      attachments: full.attachments?.map((a: any, i: number) => ({ id: "l" + i, kind: a.kind, mime: a.mime, name: a.name, durationMs: a.durationMs, thumbnailDataUrl: a.kind === "image" && a.dataBase64 ? `data:${a.mime};base64,${a.dataBase64}` : undefined })) });
-    try { onSent(await core.call("send", full), pid); }
+      attachments: full.attachments?.map((a: any, i: number) => ({ id: "l" + i, kind: a.kind, mime: a.mime, name: a.name, durationMs: a.durationMs, thumbnailDataUrl: shown[i] })) });
+    const sent = (m: Message, id: string) => { onSent(m, id); setTimeout(() => shown.forEach((u: string | undefined) => u && URL.revokeObjectURL(u)), 5000); };
+    try {
+      const wire = []; for (const a of full.attachments ?? []) wire.push(await wireAttachment(a)); // one after the other: never two files as base64 at once
+      sent(await core.call("send", { ...full, attachments: wire.length ? wire : undefined }), pid);
+    }
     catch (e: any) { // keep a failed placeholder in the timeline with Retry / Discard
       const id = "local-" + Date.now() + Math.random().toString(36).slice(2, 6);
       failedSends.set(id, { payload: full, error: e?.message ?? String(e) });
-      onSent({ id, chatId: target.id, sender: "You", senderId: "me", fromMe: true, status: "failed", time: new Date().toISOString(), text: full.text ?? "", location: full.location, contacts: full.contacts,
+      sent({ id, chatId: target.id, sender: "You", senderId: "me", fromMe: true, status: "failed", time: new Date().toISOString(), text: full.text ?? "", location: full.location, contacts: full.contacts,
         attachments: full.attachments?.map((a: any, i: number) => ({ id: "l" + i, kind: a.kind, mime: a.mime, name: a.name })) }, pid);
     }
   };
@@ -507,7 +512,8 @@ function Composer({ chat, target, viaSelect, caps, settings, reply, editing, kno
     const t = text.trim(); if (!t && !pending.length) return;
     const mentions = canMention ? mentionsIn(t, picked()) : [];
     draftMentions.delete(chat.id); setMq(undefined);
-    const atts = await Promise.all(pending.map(async (f) => ({ kind: f.kind, mime: f.mime, name: f.name, dataBase64: await toBase64(f.blob), ...(await measureMedia(f.blob, f.kind)), ...(isGif(f.mime, f.name) ? { gif: true } : {}) })));
+    const atts = await Promise.all(pending.map(async (f) => ({ kind: f.kind, mime: f.mime, name: f.name, blob: f.blob, ...(await measureMedia(f.blob, f.kind)), ...(isGif(f.mime, f.name) ? { gif: true } : {}) })));
+    for (const f of pending) if (f.preview) URL.revokeObjectURL(f.preview);
     setText(""); setPending([]);
     if (typingTimer.current) { clearTimeout(typingTimer.current); typingTimer.current = undefined; core.call("setTyping", { chatId: target.id, typing: false }).catch(() => {}); }
     await sendRaw({ text: t, attachments: atts.length ? atts : undefined, ...(mentions.length ? { mentions } : {}) });
@@ -523,7 +529,7 @@ function Composer({ chat, target, viaSelect, caps, settings, reply, editing, kno
   };
 
   const sendVoice = async (c: VoiceClip) => {
-    await sendRaw({ text: "", attachments: [{ kind: "voice", mime: c.mime, name: c.name, dataBase64: await toBase64(c.blob), durationMs: c.durationMs, waveform: c.waveform }] });
+    await sendRaw({ text: "", attachments: [{ kind: "voice", mime: c.mime, name: c.name, blob: c.blob, durationMs: c.durationMs, waveform: c.waveform }] });
     setRec(false);
   };
 
@@ -543,7 +549,7 @@ function Composer({ chat, target, viaSelect, caps, settings, reply, editing, kno
       {!!pending.length && (
         <div className="pendingbar">{pending.map((f) => (
           <div key={f.id} className="pend">{f.preview ? <img src={f.preview} alt="" /> : <FileText size={22} />}<span className="pn">{f.name}</span>
-            <button className="icon" onClick={() => setPending((p) => p.filter((x) => x.id !== f.id))}><X size={14} /></button></div>))}</div>)}
+            <button className="icon" onClick={() => { if (f.preview) URL.revokeObjectURL(f.preview); setPending((p) => p.filter((x) => x.id !== f.id)); }}><X size={14} /></button></div>))}</div>)}
       {rec ? (
         <Suspense fallback={<div className="composer ro"><span className="spinner" /></div>}><VoiceRecorder onCancel={() => setRec(false)} onSend={sendVoice} /></Suspense>
       ) : (

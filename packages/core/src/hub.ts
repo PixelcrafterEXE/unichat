@@ -8,6 +8,7 @@ import { isFolderId, isMergeId, PERSONAL, type Account, type AccountVia, type Ch
 import { applyFolders } from "./folders.js";
 import type { Capabilities, Connector, CoreEvent, OutgoingMention, OutgoingMessage, Profile, ProfilePatch, ProviderFactory } from "./provider.js";
 import { MeshRelay } from "./mesh.js";
+import { Uploads } from "./uploads.js";
 import { DiagLog } from "./diag.js";
 import { JobAbort, JobWaiting, Scheduler } from "./scheduler.js";
 import { avatarKeyId, MemoryStore, type Job, type Store } from "./store.js";
@@ -69,7 +70,7 @@ function outgoingOf(p: any): OutgoingMessage {
   return {
     text: p.text ?? "", replyToMessageId: p.replyToMessageId, ...(typeof p.replyToChatId === "string" && p.replyToChatId ? { replyToChatId: p.replyToChatId } : {}), location: p.location, contacts: p.contacts, poll: p.poll, event: p.event,
     mentions: sanitizeMentions(p.text ?? "", p.mentions), clientId: typeof p.clientId === "string" && /^[A-Za-z0-9_-]{8,64}$/.test(p.clientId) ? p.clientId : undefined,
-    attachments: p.attachments?.map((a: any) => ({ kind: a.kind, mime: a.mime, name: a.name, durationMs: a.durationMs, waveform: a.waveform, ...outgoingHints(a), data: new Uint8Array(Buffer.from(a.dataBase64, "base64")) })),
+    attachments: p.attachments?.map((a: any) => ({ kind: a.kind, mime: a.mime, name: a.name, durationMs: a.durationMs, waveform: a.waveform, ...outgoingHints(a), data: new Uint8Array(Buffer.isBuffer(a.data) ? a.data : Buffer.from(a.dataBase64, "base64")) })),
   };
 }
 /** A job as the UI lists it: a queued message's files are named, not carried. */
@@ -118,6 +119,7 @@ export class Hub {
   /** pause between two provider requests of the warm-up, and how long it waits after a connect / start (tests shorten both) */
   avatarWarmGapMs = 400; avatarWarmDelayMs = 30_000;
   private avatarActive = 0; private avatarQueue: (() => void)[] = [];
+  private uploads = new Uploads();
   private seenMsgs = new Set<string>(); // bounded dedupe of delivered message ids
   private aliasCache = new Map<string, string>(); // "<account>:<native id>" -> the user's own name for that person/chat
   private cacheSig = new Map<string, string>(); // last chat-list snapshot written per account (skip identical writes)
@@ -425,6 +427,7 @@ export class Hub {
     if (SignalImportService.methods.has(method)) return this.signalImport.call(method, p);
     if (WhatsAppImportService.methods.has(method)) return this.whatsappImport.call(method, p);
     if (this.sync?.handles(method)) return this.sync.call(method, p); // device sync hook
+    if (Uploads.methods.has(method)) return this.uploads.call(method, p);
     if (Updater.handles(method)) return this.updater.call(method, p);
     switch (method) {
       case "avatar": return this.avatar(p.kind, p.id, !!p.full);
@@ -522,6 +525,7 @@ export class Hub {
       case "signIn": return this.signIn(p.accountId);
       case "cancelSignIn": return this.cancelSignIn(p.accountId);
       case "send": {
+        p = this.uploads.resolve(p);
         if (MeshRelay.isMesh(p.chatId)) return this.mesh.post(p.chatId, p.text);
         const target = this.sendTarget(p.chatId, p.via);
         let pp = p;
@@ -1034,7 +1038,7 @@ export class Hub {
   private queueSend(chatId: string, p: any, out: OutgoingMessage): Message {
     const clientId = out.clientId ?? randomUUID().replace(/-/g, ""), now = Date.now();
     const extra: ScheduledSend["extra"] = { replyToMessageId: out.replyToMessageId, ...(out.replyToChatId ? { replyToChatId: out.replyToChatId } : {}), location: out.location, contacts: out.contacts, poll: out.poll, event: out.event, mentions: out.mentions,
-      attachments: (p.attachments as any[] | undefined)?.map((a) => ({ ...a })) };
+      attachments: (p.attachments as any[] | undefined)?.map(({ data, ...a }) => ({ ...a, ...(Buffer.isBuffer(data) ? { dataBase64: data.toString("base64") } : {}) })) };
     const job = this.scheduler.enqueue({ kind: "send", payload: { chatId, text: out.text, clientId, due: now, queued: true, waiting: true, extra } satisfies ScheduledSend & { waiting: boolean }, runAt: now + 30_000 });
     const [a] = this.resolve(chatId);
     job.lastError = `Waiting for ${a.info.via?.device ?? "the other device"} to come online`; this.store.putJob(job); this.emit("job", job); // said at once, not only after the first try

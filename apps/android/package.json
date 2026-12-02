@@ -6,9 +6,9 @@
   "description": "Android shell: Capacitor WebView (apps/ui) + the TypeScript backend inside the app via nodejs-mobile",
   "scripts": {
     "bundle": "node scripts/build-backend-bundle.mjs",
-    "smoke": "node scripts/persist-test.mjs && node scripts/build-backend-bundle.mjs --smoke",
+    "smoke": "node scripts/persist-test.mjs && node scripts/native-sqlite-test.mjs && node scripts/build-backend-bundle.mjs --smoke",
     "test:unit": "tsx --test src/notify.test.ts src/warm-pause.test.ts src/updates-path.test.ts src/share-targets.test.ts",
-    "test": "tsx --test src/notify.test.ts src/warm-pause.test.ts src/updates-path.test.ts src/share-targets.test.ts && node scripts/persist-test.mjs && node scripts/build-backend-bundle.mjs --smoke",
+    "test": "tsx --test src/notify.test.ts src/warm-pause.test.ts src/updates-path.test.ts src/share-targets.test.ts && node scripts/persist-test.mjs && node scripts/native-sqlite-test.mjs && node scripts/build-backend-bundle.mjs --smoke",
     "ui": "pnpm --filter @unimsg/ui build",
     "sync": "pnpm run ui && pnpm run bundle && cap sync android",
     "debug": "pnpm run sync && cd android && ./gradlew assembleDebug",
@@ -25,6 +25,7 @@
   "devDependencies": {
     "@capacitor/cli": "8.6.2",
     "@types/sql.js": "1.4.11",
+    "better-sqlite3": "12.11.1",
     "esbuild": "0.28.2",
     "ws": "^8.18.0"
   }

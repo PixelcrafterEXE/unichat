@@ -167,6 +167,16 @@ let wdFmt: Intl.DateTimeFormat | undefined;
 export const toBase64 = (b: Blob) => new Promise<string>((ok, fail) => {
   const r = new FileReader(); r.onload = () => ok(String(r.result).split(",")[1] ?? ""); r.onerror = () => fail(r.error); r.readAsDataURL(b);
 });
+const PIECE = 3 << 20, INLINE_MAX = 1 << 20;
+/** An outgoing attachment as the backend takes it: small ones inline, others in pieces, so the page never holds a whole file as one base64 string (issue #119). */
+export async function wireAttachment<T extends { blob?: Blob }>({ blob, ...a }: T): Promise<Omit<T, "blob"> & { dataBase64?: string; uploadId?: string }> {
+  if (!blob) return a;
+  if (blob.size <= INLINE_MAX) return { ...a, dataBase64: await toBase64(blob) };
+  const { id } = await core.call("uploadStart", {});
+  try { for (let off = 0; off < blob.size; off += PIECE) await core.call("uploadChunk", { id, dataBase64: await toBase64(blob.slice(off, off + PIECE)) }); }
+  catch (e) { core.call("uploadDiscard", { id }).catch(() => {}); throw e; }
+  return { ...a, uploadId: id };
+}
 /** Crop to a centred square, scale to <= `size`px and encode as JPEG: what every network accepts as a profile picture. */
 export async function squareImage(file: Blob, size = 512): Promise<{ dataBase64: string; mime: string; dataUrl: string }> {
   const bmp = await createImageBitmap(file);

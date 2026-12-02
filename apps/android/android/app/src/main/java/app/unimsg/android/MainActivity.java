@@ -88,7 +88,9 @@ public class MainActivity extends BridgeActivity {
                 NodeBridge.get().noteRendererGone(crashed);
                 main.post(() -> {
                     if (isFinishing() || isDestroyed()) return;
-                    if (recent >= 3) finish(); else recreate();
+                    if (recent >= 3) { finish(); return; }
+                    android.widget.Toast.makeText(getApplicationContext(), "The screen was restarted to free memory", android.widget.Toast.LENGTH_LONG).show();
+                    recreate();
                 });
                 return true; // handled: Android must not kill the app (and the backend with it)
             }
