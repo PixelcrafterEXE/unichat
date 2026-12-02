@@ -468,7 +468,7 @@ html:not(.bubbles) .msg.merged:not(.grouped) .foot .netbadge { display: none; } 
 
 .fieldhelp { margin: 4px 0 8px; font-size: 13px; color: var(--muted); } .fieldhelp summary { cursor: pointer; color: var(--accent); } .fieldhelp ol { margin: 6px 0 6px 18px; padding: 0; } .fieldhelp li { margin: 3px 0; } .fieldwrap { display: block; }
 
-.chatabout h4 { display: flex; align-items: center; gap: 6px; } .chatabout h4 .icon { padding: 2px; } .chatabout textarea { width: 100%; resize: vertical; background: var(--input); border: 0; border-radius: 6px; padding: 8px; } .aboutbtns { display: flex; gap: 6px; margin-top: 6px; }
+.chatabout h4 { display: flex; align-items: center; gap: 6px; } .chatabout h4 .icon { padding: 2px; } .chatabout textarea { width: 100%; resize: vertical; background: var(--input); border: 0; border-radius: 6px; padding: 8px; } .aboutbtns { display: flex; gap: 6px; margin-top: 6px; } .aboutbtns button { margin: 0; padding: 8px 16px; }
 
 .nickform { margin: 10px 0; } .nickform label { display: block; } .nickbtns { display: flex; gap: 6px; margin-top: 6px; }
 
@@ -669,6 +669,9 @@ html:not(.bubbles) .mfoot.ov { display: flex; }
 .chip .cemoji { width: 14px; height: 14px; }
 .chip.add { padding: 0 6px; display: none; } .msg:hover .chip.add { display: inline-flex; }
 .bubbles .reactions { margin: 2px 0 -11px; position: relative; z-index: 1; }
+/* a reaction can be any text on some networks (e.g. a link): it is cut with an ellipsis, never wider than the message (it pushed the chat into a horizontal scroll) */
+.reactions { min-width: 0; max-width: 100%; } .reactions .chip { min-width: 0; max-width: 100%; }
+.reactions .chip .rtext { display: inline-block; max-width: 12em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
 .bubbles .msg.hasreact { margin-bottom: 11px; }
 .bubbles .chip { box-shadow: 0 0 0 2px var(--bg); background: var(--bg2); }
 .bubbles .msg.mine .chip, .bubbles .msg.mine .chip.mine { background: var(--bg2); border-color: var(--border); color: var(--fg); }

@@ -744,9 +744,9 @@ function MessageView(p: {
         {!m.deleted && metaPos === "end" && meta("end")}
         {!m.deleted && !!reactions.length && (
           <div className="reactions">{reactions.map((r) => (
-            <button key={r.emoji} className={"chip" + (r.mine ? " mine" : "")} title={reactorTitle(r)} onMouseEnter={() => setHovered(true)}
+            <button key={r.emoji} className={"chip" + (r.mine ? " mine" : "")} title={(r.emoji.length > 8 ? r.emoji + "\n" : "") + reactorTitle(r)} onMouseEnter={() => setHovered(true)}
               onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); setReactors(true); }}
-              onClick={() => caps?.reactions && p.onReact(r.emoji)}>{caps?.customEmoji && /^:[^:\s]+:$/.test(r.emoji) ? <CustomEmoji scope={p.own.accountId} name={r.emoji.slice(1, -1)} size={14} /> : r.emoji} <span>{r.count ?? r.senderIds.length}</span></button>))}
+              onClick={() => caps?.reactions && p.onReact(r.emoji)}>{caps?.customEmoji && /^:[^:\s]+:$/.test(r.emoji) ? <CustomEmoji scope={p.own.accountId} name={r.emoji.slice(1, -1)} size={14} /> : <span className="rtext">{r.emoji}</span>} <span>{r.count ?? r.senderIds.length}</span></button>))}
             {caps?.reactions && <button className="chip add" title="Add reaction" onClick={() => setFullPicker(!fullPicker)}><SmilePlus size={12} /></button>}</div>)}
         {m.thread && !m.deleted && <button className="linkbtn threadlink" data-open-thread onClick={p.onThread}><MessagesSquare size={13} /> {m.thread.count ? `${m.thread.count} ${m.thread.count === 1 ? "reply" : "replies"}` : "Thread"}{m.thread.name && m.thread.name !== m.text ? ` · ${m.thread.name}` : ""} · Open</button>}
         {m.status === "failed" && !m.deleted && <div className="foot"><span className="failrow">{failedSends.get(m.id)?.error ?? "Failed to send"} <button className="linkbtn" onClick={p.onRetry}><RotateCcw size={12} /> Retry</button> <button className="linkbtn" onClick={p.onDiscard}>Discard</button></span></div>}

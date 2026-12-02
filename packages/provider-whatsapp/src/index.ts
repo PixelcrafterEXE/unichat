@@ -420,6 +420,7 @@ class WhatsAppConnector implements Connector {
         this.presenceSubscribed.clear(); // WhatsApp forgets subscriptions with the connection
         this.resendSent = 0; this.resendDone = 0; // the resend circuit breaker starts over with each connection
         this.giveUpOld(); // before the queue is kicked: what is too old is not asked for again
+        setTimeout(() => { if (this.opened) void this.fetchPlaceholderChats(); }, 20_000).unref?.(); // after the start-up rush: history around placeholders (#117)
         this.subscribeRecentPresence();
         this.acct("connected");
         void this.afterOpen(sock);
@@ -1157,6 +1158,7 @@ class WhatsAppConnector implements Connector {
       }
     })();
     if (gap) void this.backfillUnread(chatId, true);
+    if (pend.length) void this.fetchAroundPlaceholders(chatId); // old messages: the phone answers history, not resend requests (#117)
     const got = await answered;
     if (!got) return "Your phone didn't answer. Open WhatsApp on it and try again.";
     return pend.length ? `Asked your phone to resend ${pend.length} message${pend.length === 1 ? "" : "s"}.` : "Asked your phone for the newest messages.";
@@ -1753,6 +1755,41 @@ class WhatsAppConnector implements Connector {
   }
   /** On-demand history wait (ms): the phone needs to be online and may take a while. */
   historyWaitMs = 15_000;
+
+  /**
+   * On-demand history around the placeholders of a chat (#117): the phone does not answer resend requests for older messages, but it
+   * does send history. Anchored on the stored message right after the newest placeholder (or just after it when it is the newest), so
+   * the 50 messages the phone sends back include the placeholders; their copies then replace them like any history copy does.
+   */
+  private async fetchAroundPlaceholders(chatId: string): Promise<"arrived" | "timeout" | "error" | "skipped"> {
+    const sock = this.sock, arr = this.store.data.msgs[chatId] ?? [];
+    let last = -1; arr.forEach((x, i) => { if (x.waiting) last = i; });
+    if (!sock || last < 0) return "skipped";
+    const after = arr[last + 1], ph = arr[last]!;
+    const key: WAMessageKey = after ? this.keyOf(chatId, after) : { remoteJid: ph.rj ?? chatId, id: randomBytes(16).toString("hex").toUpperCase(), fromMe: false };
+    try {
+      const sid = await sock.fetchMessageHistory(50, key, after ? after.ts : ph.ts + 1000);
+      dbg(`on-demand history around placeholders requested anchor=${after ? "next message" : "synthetic"}`);
+      if (this.historySeen.has(sid)) return "arrived";
+      return await new Promise<"arrived" | "timeout">((resolve) => {
+        const t = setTimeout(() => { this.historyWaiters.delete(sid); resolve("timeout"); }, this.historyWaitMs);
+        this.historyWaiters.set(sid, () => { clearTimeout(t); this.historyWaiters.delete(sid); resolve("arrived"); });
+      });
+    } catch (e) { this.err("history-fetch", e); return "error"; }
+  }
+  private placeholderFetchTried = new Set<string>();
+  /** After connecting: the chats with open placeholders, newest first, get one history fetch each (at most 15 per connection, 2 s apart). */
+  private async fetchPlaceholderChats() {
+    const newest = new Map<string, number>();
+    for (const e of this.resend?.list() ?? []) { const s = this.store.find(e.chatId, e.id); if (s?.waiting) newest.set(e.chatId, Math.max(newest.get(e.chatId) ?? 0, s.ts)); }
+    const chats = [...newest].sort((a, b) => b[1] - a[1]).map(([c]) => c).filter((c) => !this.placeholderFetchTried.has(c)).slice(0, 15);
+    for (const c of chats) {
+      if (!this.sock || this.stopped) return;
+      this.placeholderFetchTried.add(c);
+      const r = await this.fetchAroundPlaceholders(c); dbg(`placeholder history fetch: ${r}`);
+      await new Promise((ok) => setTimeout(ok, 2000));
+    }
+  }
 
   /** Ask the primary phone for ~50 older messages (on-demand history sync, results arrive as messaging-history.set ON_DEMAND). */
   private async fetchOlder(chatId: string): Promise<"arrived" | "timeout" | "error" | "skipped"> {

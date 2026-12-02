@@ -511,7 +511,7 @@ function ChatAbout({ chat, editable }: { chat: Chat; editable: boolean }) {
     <section className="chatabout"><h4>About{editable && !editing && <button className="icon" title="Edit description" aria-label="Edit description" onClick={() => setEditing(true)}><Pencil size={13} /></button>}</h4>
       {editing
         ? <><textarea value={text} maxLength={2048} rows={4} autoFocus onChange={(e) => setText(e.target.value)} placeholder="Describe this group…" />
-            <div className="aboutbtns"><button className="primary" disabled={busy} onClick={save}>{busy ? "Saving…" : "Save"}</button><button className="secondary" disabled={busy} onClick={() => { setEditing(false); setErr(""); }}>Cancel</button></div>
+            <div className="aboutbtns"><button className="primary inline" disabled={busy} onClick={save}>{busy ? "Saving…" : "Save"}</button><button className="secondary" disabled={busy} onClick={() => { setEditing(false); setErr(""); }}>Cancel</button></div>
             {err && <p className="hint err">{err}</p>}</>
         : chat.description ? <p>{chat.description}</p> : <p className="hint">No description yet.</p>}
     </section>);

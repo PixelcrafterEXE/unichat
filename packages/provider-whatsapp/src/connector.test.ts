@@ -1069,3 +1069,18 @@ test("after the session fix, placeholders that gave up are asked for again once,
     assert.equal(e.gaveUp, true, "only once");
   } finally { done(); }
 });
+
+test("history around placeholders: anchored on the message after the newest placeholder, so the phone's 50 include them (#117)", async () => {
+  const { p, done } = resendSetup();
+  try {
+    const hist: any[] = []; (p.sock as any).fetchMessageHistory = async (n: number, key: any, ts: number) => { hist.push([n, key.id, ts]); return "sidX"; };
+    (p as any).historyWaitMs = 50;
+    p.intake(cipher(G, "ph1", CREATOR), true);
+    const after = { key: { remoteJid: G, id: "next1", fromMe: false, participant: CREATOR }, messageTimestamp: 40, message: { conversation: "later" } };
+    p.intake(after as any, true);
+    const r = await (p as any).fetchAroundPlaceholders(G);
+    assert.equal(r, "timeout"); assert.equal(hist.length, 1);
+    assert.equal(hist[0][0], 50); assert.equal(hist[0][1], "next1", "anchored on the message right after the placeholder");
+    assert.equal(await (p as any).fetchAroundPlaceholders("nobody@s.whatsapp.net"), "skipped", "no placeholders: nothing asked");
+  } finally { done(); }
+});

@@ -184,8 +184,8 @@ export class Hub {
     for (const a of this.store.listAccounts()) {
       try {
         if (a.status === "archived") this.accounts.set(a.id, { info: this.infoFor(a.id, a.provider, a.label, "signed-out") }); // read-only archive, no connector
-        else { await this.startAccount(a.id, a.provider, a.label); lap("init.startAccount", { provider: a.provider, id: a.id.slice(0, 12) }); }
-      } catch (e) { console.error(`account ${a.id} failed to start:`, e); }
+        else { this.diag.log("account-start", { account: a.id }); await this.startAccount(a.id, a.provider, a.label); this.diag.log("account-started", { account: a.id }); lap("init.startAccount", { provider: a.provider, id: a.id.slice(0, 12) }); }
+      } catch (e) { console.error(`account ${a.id} failed to start:`, e); this.diag.log("account-start-failed", { account: a.id, error: (e as Error)?.message ?? String(e) }); }
     }
     lap("init.accounts");
     void this.searchIndex.rebuild().then(() => pl("search.index.done", { size: this.searchIndex.size }));
@@ -282,6 +282,7 @@ export class Hub {
   /** Device sync "proxy account": attach a connector that forwards to another device. The account must exist here (as an archive) and must not be linked locally. */
   private async adoptConnector(id: string, conn: Connector) {
     const [a] = this.resolveAccount(id);
+    this.diag.log("connector-adopt", { account: id, refused: !!a.conn });
     if (a.conn) throw new Error(`${a.info.label} is linked on this device already.`);
     a.conn = conn; a.info.state = "connecting"; this.refreshCaps(a);
     try { await conn.start((e) => this.onEvent(id, e)); } catch (e) { a.conn = undefined; a.info.state = "signed-out"; this.refreshCaps(a); throw e; }
@@ -293,7 +294,7 @@ export class Hub {
     this.emit("account", { id, state: a.info.state, via: via ?? null });
   }
   private async releaseConnector(id: string) {
-    const a = this.accounts.get(id); if (!a?.conn) return;
+    const a = this.accounts.get(id); this.diag.log("connector-release", { account: id, had: !!a?.conn }); if (!a?.conn) return;
     await a.conn.stop().catch(() => {}); a.conn = undefined; a.info.state = "signed-out"; this.refreshCaps(a);
     this.emit("account", { id, state: "signed-out" }); this.emit("chats-changed", { accountId: id });
   }
@@ -695,7 +696,7 @@ export class Hub {
       case "chats-changed": return this.emit(e.type, { accountId, chatId: e.data.chatId && g(e.data.chatId) });
       case "account": {
         const a = this.accounts.get(accountId);
-        if (a && (a.info.state !== e.data.state || (e.data as any).detail)) this.diag.log("account", { account: accountId, state: e.data.state, from: a.info.state, detail: (e.data as any).detail });
+        this.diag.log("account", { account: accountId, state: e.data.state, from: a?.info.state, detail: (e.data as any).detail, ...(a ? {} : { unknown: true }) }); // every state report (floods are folded by the log)
         if (a) {
           a.info.state = e.data.state;
           this.refreshCaps(a);

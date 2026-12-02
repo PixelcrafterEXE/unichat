@@ -32,6 +32,7 @@ export default [
     await t.click('.chatabout button[title="Edit description"]');
     await t.ok("editing shows a textarea pre-filled with the text", `document.querySelector('.chatabout textarea').value.includes('Sunday lunch planning')`);
     await t.setInput(".chatabout textarea", "Lunch every Sunday, 1pm");
+    await t.ok("Save and Cancel have the same height, sit on one line and keep their own width", `(()=>{const [s,c]=[...document.querySelectorAll('.chatabout .aboutbtns button')].map(b=>b.getBoundingClientRect());return Math.abs(s.top-c.top)<1&&Math.abs(s.height-c.height)<1&&s.width<c.width*1.5})()`);
     await t.shot("about_edit");
     await t.click(".chatabout .aboutbtns button", "Save");
     await t.ok("saved: the new text is shown and the editor closed", `!document.querySelector('.chatabout textarea') && document.querySelector('.chatabout p').textContent==='Lunch every Sunday, 1pm'`);

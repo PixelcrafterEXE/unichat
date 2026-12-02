@@ -136,6 +136,22 @@ test("pins through the holder (#110): pinning and unpinning reach the holder's c
   await stop(A, B);
 });
 
+test("pins on a network without a pin list (Signal, WhatsApp) through the holder: asking for the list keeps the pin", async () => {
+  const { w, f } = mk(); const create = f.create;
+  f.create = ((...x: Parameters<typeof create>) => { const c = create(...x); (c as any).pins = undefined; return c; }) as typeof create;
+  const A = await node("Laptop", "memory", undefined, (s) => { s.putAccount({ id: ACCT, provider: "relayfake", label: "Relay", status: "active" }); }, undefined, { factories: [f] });
+  mkdirSync(join(A.dir, "accounts", ACCT), { recursive: true }); writeFileSync(join(A.dir, "accounts", ACCT, "session.secret"), "SECRET");
+  const { n: B } = await mirror("Phone");
+  await pairUp(A, B); await hasMirror(B); await allow(A, B, true);
+  await until(async () => (await acct(B))?.state === "connected" && (await acct(B))?.via?.kind === "relay", "B online via the holder", 15_000);
+  await B.call("history", { chatId: CHAT, limit: 20 });
+  await B.call("pin", { chatId: CHAT, messageId: "h1", pinned: true, durationSec: 86400 });
+  assert.deepEqual((await B.call("pins", { chatId: CHAT })).map((m: any) => m.id), ["h1"]);
+  assert.equal(B.store.getMessage(CHAT, "h1")?.pinned, true, "still pinned after the list was asked for");
+  assert.ok(w.calls.includes("pin:h1:true:86400"));
+  await stop(A, B);
+});
+
 test("several attachments in one message go through the holder (bigger than one frame together)", async () => {
   const { n: A, w } = await holder("Laptop"); const { n: B } = await mirror("Phone");
   await pairUp(A, B); await hasMirror(B); await allow(A, B, true);

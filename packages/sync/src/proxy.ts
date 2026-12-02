@@ -218,7 +218,8 @@ export class Proxies {
       case "pin": { const c = this.conn(acct); if (!c.pin) throw new Error("This account cannot pin messages.");
         const d = a.durationSec === undefined ? undefined : Number(a.durationSec); if (d !== undefined && !(d >= 0 && d <= 10 * 365 * 86400)) throw new Error("Bad parameter.");
         return c.pin(str(a.chatId, 2000), str(a.messageId, 2000), a.pinned !== false, d !== undefined ? { durationSec: d } : undefined); }
-      case "pins": { const c = this.conn(acct); return c.pins ? c.pins(str(a.chatId, 2000)) : []; }
+      // a network without a pin list (Signal, WhatsApp) must not answer "no pins": the asking device would clear the pins in its archive
+      case "pins": { const c = this.conn(acct); if (!c.pins) throw new Error("This account cannot list pinned messages."); return c.pins(str(a.chatId, 2000)); }
       case "aliases": { const c = this.conn(acct); return c.aliases ? c.aliases(str(a.chatId, 2000)) : []; }
       case "privateChat": { const c = this.conn(acct); if (!c.privateChatWith) throw new Error("no private replies on this account"); return this.strip(acct, await c.privateChatWith(str(a.senderId, 300))); }
       case "attachment": {

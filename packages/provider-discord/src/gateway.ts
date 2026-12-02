@@ -68,6 +68,7 @@ export class Gateway {
       if (c === 4008 && !this.fast) delay = Math.max(delay, 30000 + Math.random() * 15000);
       if (r.pause) delay = Math.max(delay, r.pause);
       dbg(`gateway closed (${c}), reconnect in ${Math.round(delay)}ms`);
+      try { (globalThis as any).__unimsgDiag?.log("discord-gateway-closed", { account: "discord", code: String(c), up: r.up }); } catch { /* monitoring only */ }
       await new Promise<void>((ok) => { const t = setTimeout(done, delay); const self = this; function done() { clearTimeout(t); self.wake = undefined; ok(); } this.wake = done; });
     }
   }
@@ -111,7 +112,7 @@ export class Gateway {
               pause = await this.throttleIdentify();
               if (ws.readyState !== WebSocket.OPEN) return;
               this.lastIdentify = Date.now(); this.identifies.push(this.lastIdentify);
-              dbg("IDENTIFY"); this.sendOn(ws, 2, this.identifyPayload());
+              dbg("IDENTIFY"); try { (globalThis as any).__unimsgDiag?.log("discord-identify", { account: "discord" }); } catch { /* monitoring only */ } this.sendOn(ws, 2, this.identifyPayload());
             }
             return;
           }

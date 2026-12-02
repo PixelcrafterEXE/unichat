@@ -9,6 +9,10 @@ import react from "@vitejs/plugin-react";
 export default defineConfig({
   main: {
     // Bundle everything (workspace packages are TS sources) except native add-ons.
+    // ws loads the optional native helpers bufferutil / utf-8-validate if it can. Bundled, the lookup resolved to an object without
+    // `mask`, so sending a frame threw "bufferUtil.mask is not a function": Discord's IDENTIFY never went out (stuck at "Connecting…"),
+    // Mattermost reconnected every minute and typing failed. ws's own switches turn the helpers off (its JS fallback is used).
+    define: { "process.env.WS_NO_BUFFER_UTIL": JSON.stringify("1"), "process.env.WS_NO_UTF_8_VALIDATE": JSON.stringify("1") },
     build: { outDir: "out/main", rollupOptions: { input: "src/main.ts", external: [/^@signalapp\/libsignal-client(\/|$)/, /^hyperdht(\/|$)/, /^(udx|sodium)-native(\/|$)/] } },
   },
   // Sandboxed preloads must be CommonJS (ESM .mjs preloads are not supported with sandbox: true).

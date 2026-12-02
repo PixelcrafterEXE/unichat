@@ -16,6 +16,16 @@ async function noOverflow(t: Page, name: string) {
 const inViewport = (sel: string) => `(()=>{const e=document.querySelector(${JSON.stringify(sel)}); if(!e) return false; const r=e.getBoundingClientRect(); return r.left>=-1&&r.top>=-1&&r.right<=innerWidth+1&&r.bottom<=innerHeight+1})()`;
 
 export default [
+  test("phone: a long text reaction (a link) is cut off, the chat does not scroll sideways", async (t) => {
+    await t.device("phone");
+    await t.open("&chat=wa-1:anna");
+    await t.waitFor(`__e2e.msg("Are we still on for Saturday?")`);
+    await t.ev(`(()=>{ const el = __e2e.msg("Are we still on for Saturday?"); __mockEmit("message-update", { chatId: "wa-1:anna", messageId: el.dataset.mid, patch: { reactions: [{ emoji: "https://example.org/" + "averylongpath/".repeat(20), senderIds: ["anna"] }] } }); })()`);
+    await t.waitFor(`document.querySelector('.messages .reactions .rtext')`, { desc: "the text reaction is shown" });
+    await t.ok("no horizontal scroll in the chat", `(()=>{ const m = document.querySelector('.messages'); return m.scrollWidth <= m.clientWidth + 1 && document.documentElement.scrollWidth <= innerWidth + 1; })()`);
+    await t.ok("the reaction is cut, not wrapped over the screen", `document.querySelector('.messages .reactions .rtext').getBoundingClientRect().width < innerWidth / 2`);
+  }),
+
   test("phone: tapping the dimmed area around a menu only closes the menu; nothing behind it reacts", async (t) => {
     await t.device("phone");
     await t.open("&chat=wa-1:anna");
