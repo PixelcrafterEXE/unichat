@@ -128,8 +128,17 @@ export function presenceText(p: { online?: boolean; lastSeen?: string }): string
 export const fmtBytes = (n?: number) => (n == null ? "" : n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(0)} KB` : `${(n / 1048576).toFixed(1)} MB`);
 // toLocale*String builds a new formatter on every call (about 0.2 ms each, 1 s for a 2000-message chat on a phone): keep one Intl formatter.
 let timeFmt: Intl.DateTimeFormat | undefined, dayFmt: Intl.DateTimeFormat | undefined;
-export const fmtTime = (iso: string) => { const d = new Date(iso); return isNaN(+d) ? "Invalid Date" : (timeFmt ??= new Intl.DateTimeFormat([], { hour: "2-digit", minute: "2-digit" })).format(d); };
-/** How dates are written (Settings > Appearance > Date format). Times always follow the system locale. */
+export const fmtTime = (iso: string) => { const d = new Date(iso); return isNaN(+d) ? "Invalid Date" : (timeFmt ??= new Intl.DateTimeFormat([], timeOpts())).format(d); };
+/** How times are written (Settings > Appearance > Time format). `system` follows the locale. */
+export type TimeFormat = "system" | "h24" | "h12";
+export const TIME_FORMATS: [TimeFormat, string][] = [["system", "System default"], ["h24", "24 hours (14:05)"], ["h12", "12 hours (2:05 PM)"]];
+let timeFormat: TimeFormat = "system";
+export const setTimeFormat = (f?: TimeFormat) => { const n = f && TIME_FORMATS.some(([k]) => k === f) ? f : "system"; if (n !== timeFormat) { timeFormat = n; timeFmt = undefined; } };
+const cycle = (): Intl.DateTimeFormatOptions => (timeFormat === "h24" ? { hourCycle: "h23" } : timeFormat === "h12" ? { hourCycle: "h12" } : {});
+const timeOpts = (seconds?: boolean): Intl.DateTimeFormatOptions => ({ hour: timeFormat === "h12" ? "numeric" : "2-digit", minute: "2-digit", ...(seconds ? { second: "2-digit" as const } : {}), ...cycle() });
+/** A time with seconds (exact receipt times). */
+export const fmtTimeSec = (d: Date) => d.toLocaleTimeString([], timeOpts(true));
+/** How dates are written (Settings > Appearance > Date format). */
 export type DateFormat = "system" | "dmy" | "mdy" | "ymd" | "dmon";
 export const DATE_FORMATS: [DateFormat, string][] = [["system", "System default"], ["dmy", "DD.MM.YYYY"], ["mdy", "MM/DD/YYYY"], ["ymd", "YYYY-MM-DD"], ["dmon", "D MMM YYYY"]];
 let dateFormat: DateFormat = "system";
@@ -150,11 +159,11 @@ export function fmtDate(v: string | number | Date, sys: Intl.DateTimeFormatOptio
     default: return d.toLocaleDateString([], sys);
   }
 }
-/** Date and time together: the date through `fmtDate`, the time in the system locale (`seconds`: with seconds). */
+/** Date and time together: the date through `fmtDate`, the time through the chosen time format (`seconds`: with seconds). */
 export function fmtDateTime(v: string | number | Date, sys?: Intl.DateTimeFormatOptions, seconds?: boolean): string {
   const d = v instanceof Date ? v : new Date(v); if (isNaN(+d)) return "";
-  if (dateFormat === "system" && !seconds) return d.toLocaleString([], sys && !sys.dateStyle && !sys.timeStyle ? { ...sys, hour: "2-digit", minute: "2-digit" } : sys);
-  return fmtDate(d, sys) + ", " + d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", ...(seconds ? { second: "2-digit" as const } : {}) });
+  if (dateFormat === "system" && !seconds) return d.toLocaleString([], sys && !sys.dateStyle && !sys.timeStyle ? { ...sys, ...timeOpts() } : timeFormat === "system" ? sys : { ...sys, ...cycle() });
+  return fmtDate(d, sys) + ", " + d.toLocaleTimeString([], timeOpts(seconds));
 }
 export function dayLabel(iso: string) {
   const d = new Date(iso), t = new Date(), y = new Date(Date.now() - 864e5);
@@ -398,10 +407,10 @@ export function useNearView<T extends Element>(watch: boolean): [(el: T | null) 
 }
 
 // ---- local settings ----
-export interface Settings { theme: "dark" | "light" | "system"; messageStyle: "bubbles" | "flat"; /** retired: ignored, kept so old saved settings still load */ compact?: boolean; enterToSend: boolean; notifications: boolean; sendReadReceipts: boolean; /** what notifications reveal: full text / only who wrote / nothing */ notifyContent: "full" | "sender" | "hidden"; /** desktop / web notifications: every chat, or only starred (prioritized) ones; unset = all */ notifyScope?: "all" | "starred"; sendTyping: boolean; autoDownloadMedia: boolean; mapPreviews: boolean; /** Android: keep the background service running and restart it after a reboot */ keepAlive: boolean; /** how dates are written (times follow the system locale); unset = system default */ dateFormat?: DateFormat; /** emoji picker skin tone, 0 = default .. 5 = dark */ skinTone?: number; /** chat list filters (see ChatFilters.tsx) */ chatFilters?: import("./ChatFilters").ChatFilters }
+export interface Settings { theme: "dark" | "light" | "system"; messageStyle: "bubbles" | "flat"; /** retired: ignored, kept so old saved settings still load */ compact?: boolean; enterToSend: boolean; notifications: boolean; sendReadReceipts: boolean; /** what notifications reveal: full text / only who wrote / nothing */ notifyContent: "full" | "sender" | "hidden"; /** desktop / web notifications: every chat, or only starred (prioritized) ones; unset = all */ notifyScope?: "all" | "starred"; sendTyping: boolean; autoDownloadMedia: boolean; mapPreviews: boolean; /** Android: keep the background service running and restart it after a reboot */ keepAlive: boolean; /** how times are written; unset = system */ timeFormat?: TimeFormat; /** how dates are written (times follow the system locale); unset = system default */ dateFormat?: DateFormat; /** emoji picker skin tone, 0 = default .. 5 = dark */ skinTone?: number; /** chat list filters (see ChatFilters.tsx) */ chatFilters?: import("./ChatFilters").ChatFilters }
 export const DEFAULTS: Settings = { theme: "dark", messageStyle: "bubbles", compact: false, enterToSend: true, notifications: false, sendReadReceipts: true, notifyContent: "full", sendTyping: true, autoDownloadMedia: true, mapPreviews: true, keepAlive: true };
 export function loadSettings(): Settings {
-  try { const s = { ...DEFAULTS, ...JSON.parse(localStorage.getItem("unimsg.settings") ?? "{}") }; setDateFormat(s.dateFormat); return s; } catch { return DEFAULTS; }
+  try { const s = { ...DEFAULTS, ...JSON.parse(localStorage.getItem("unimsg.settings") ?? "{}") }; setDateFormat(s.dateFormat); setTimeFormat(s.timeFormat); return s; } catch { return DEFAULTS; }
 }
 export function saveSettings(s: Settings) { try { localStorage.setItem("unimsg.settings", JSON.stringify(s)); } catch { /* private mode */ } }
 export function loadSet(key: string): Set<string> { try { return new Set(JSON.parse(localStorage.getItem(key) ?? "[]")); } catch { return new Set(); } }

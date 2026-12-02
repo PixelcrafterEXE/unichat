@@ -822,7 +822,7 @@ function CardView({ c, m, chat, auto, onImage, canEdit }: { c: Card; m: Message;
   const ics = () => { try { downloadText(`${c.title.replace(/[^\w\- ]+/g, "").trim() || "event"}.ics`, "text/calendar", icsOf(c, m.id)); } catch (e: any) { alert(e.message); } };
   const Icon = { event: Calendar, invite: UsersIcon, call: Phone, product: ShoppingBag, order: ShoppingBag, list: ListIcon, buttons: MousePointerClick, template: ListIcon, link: ExternalLink, payment: CreditCard, other: FileQuestion }[c.kind] ?? FileQuestion;
   const when = c.when ? fmtDateTime(c.when, { weekday: "short", day: "numeric", month: "short", year: "numeric" }) : undefined;
-  const until = c.until ? new Date(c.until).toLocaleString([], { hour: "2-digit", minute: "2-digit" }) : undefined;
+  const until = c.until ? fmtTime(c.until) : undefined;
   return (
     <div className={"cardmsg k-" + c.kind + (c.image ? " withimg " + (c.image.layout === "thumb" ? "thumbimg" : "bannerimg") : "")}>
       {c.image && <CardPicture chat={chat} m={m} img={c.image} auto={auto} onImage={onImage} />}
@@ -1009,7 +1009,7 @@ function MapPreview({ lat, lng }: { lat: number; lng: number }) {
 function LocationCard({ l, preview }: { l: Location; preview: boolean }) {
   const url = `https://www.openstreetmap.org/?mlat=${l.lat}&mlon=${l.lng}#map=16/${l.lat}/${l.lng}`;
   const ended = !!l.live && !!l.liveUntil && new Date(l.liveUntil) < new Date();
-  const fmt = (iso?: string) => (iso ? new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "");
+  const fmt = (iso?: string) => (iso ? fmtTime(iso) : "");
   return (
     <a className="loccard" href={url} target="_blank" rel="noreferrer noopener">
       {preview ? <MapPreview lat={l.lat} lng={l.lng} /> : <span className="map off"><MapPin size={28} /></span>}

@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import type { Chat, Contact, Message } from "./types";
 import type { MessageReceipt } from "../../../packages/core/src/model";
-import { Avatar, fmtDate } from "./util";
+import { Avatar, fmtDate, fmtTimeSec } from "./util";
 import { Modal } from "./Modals";
 import { Check, CheckCheck } from "./icons";
 import { loadMembers, useNames } from "./Reactors";
@@ -12,7 +12,7 @@ import "./messageinfo.css";
 export function fmtExact(iso?: string): string {
   if (!iso) return "";
   const d = new Date(iso); if (Number.isNaN(d.getTime())) return "";
-  const t = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  const t = fmtTimeSec(d);
   const now = new Date();
   if (d.toDateString() === now.toDateString()) return t;
   return fmtDate(d, { day: "numeric", month: "short", ...(d.getFullYear() !== now.getFullYear() ? { year: "numeric" } : {}) }) + ", " + t;

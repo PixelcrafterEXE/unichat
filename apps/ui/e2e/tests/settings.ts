@@ -76,4 +76,22 @@ export default [
     await pick("system");
     await t.ok("system default restores the original text", `JSON.stringify(${seps})===${JSON.stringify(JSON.stringify(before))}`);
   }),
+
+  test("time format: 24 hours / 12 hours everywhere at once, remembered, system default restores", async (t) => {
+    await t.open("&chat=mx-1:!rust-general");
+    await t.waitSel(".messages time");
+    const times = `[...document.querySelectorAll('.messages time')].map(e=>e.textContent)`;
+    const before = await t.ev<string[]>(times);
+    const pick = (v: string) => t.ev(`(()=>{const s=document.querySelector('#timeFormat'); Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set.call(s,${JSON.stringify(v)}); s.dispatchEvent(new Event('change',{bubbles:true}))})()`);
+    await settings(t, "Appearance");
+    await t.waitSel("#timeFormat");
+    await pick("h24");
+    await t.ok("24 hours: every time", `(${times}).length>0&&(${times}).every(x=>/^([01]\\d|2[0-3]):[0-5]\\d$/.test(x))`);
+    await pick("h12");
+    await t.ok("12 hours: every time", `(${times}).every(x=>/^(1[0-2]|[1-9]):[0-5]\\d\\s[AP]M$/.test(x))`);
+    await t.ok("remembered in the settings", `JSON.parse(localStorage.getItem('unimsg.settings')).timeFormat==='h12'`);
+    await t.shot("time-format");
+    await pick("system");
+    await t.ok("system default restores the original text", `JSON.stringify(${times})===${JSON.stringify(JSON.stringify(before))}`);
+  }),
 ];
