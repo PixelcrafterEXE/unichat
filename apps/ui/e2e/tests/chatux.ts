@@ -110,6 +110,30 @@ export default [
     await t.ok("the 👍 chip counts both", `/👍\\s*2/.test(${MSG("ok")}.querySelector('.reactions .chip').textContent)`);
   }),
 
+  test("a browser tab cannot open files with a program: no Open on the file card", async (t) => {
+    await t.open("&ux&chat=wa-1:ux-lena");
+    await t.waitFor(`document.querySelector('.filecard .mid')`);
+    await t.eq("no Open button", `document.querySelectorAll('[data-act="open-file"]').length`, 0);
+  }),
+
+  test("desktop: a file card can be opened directly, from the card and the message menu; a refusal is shown", async (t) => {
+    await t.open("&ux&chat=wa-1:ux-lena");
+    await t.waitFor(`document.querySelector('.fileopen [data-act="open-file"]')`);
+    await t.ev(`(window.__alerts = [], window.alert = (x) => window.__alerts.push(x), document.querySelector('.fileopen [data-act="open-file"]').click())`);
+    await t.ok("the main process is asked for this attachment, by name", `window.__opened?.length === 1 && !!window.__opened[0].chatId && !!window.__opened[0].messageId && !!window.__opened[0].attachmentId && window.__opened[0].name === ${JSON.stringify(LONG)}`);
+    await t.eq("nothing to complain about", `window.__alerts.length`, 0);
+    await t.ok("menu: Open file", `(() => {
+      const el = document.querySelector('.fileopen').closest('.msg');
+      if (!document.querySelector('.ctxmenu')) { __e2e.ctx(el); return false; }
+      const b = [...document.querySelectorAll('.ctxmenu button')].find((x) => /Open file/.test(x.textContent));
+      if (!b) return false; b.click(); return true; })()`);
+    await t.ok("asked again", `window.__opened.length === 2`);
+    await t.ev(`(window.__openAnswer = { ok: false, error: 'refused' }, document.querySelector('.fileopen [data-act="open-file"]').click())`);
+    await t.ok("a refusal is shown", `window.__alerts.includes('refused')`);
+    await t.ok("the card and the button stay inside the bubble", `(()=>{const f=document.querySelector('.fileopen'),b=f.closest('.body')??f.parentElement;return f.getBoundingClientRect().right<=b.getBoundingClientRect().right+1})()`);
+    await t.shot("file-open");
+  }, { init: `window.__opened = []; window.unimsg = { openAttachment: async (r) => { window.__opened.push(r); return window.__openAnswer ?? { ok: true }; } };` }),
+
   test("Android: the message menu offers Share, which hands the message text to the system (#82)", async (t) => {
     await t.open("&chat=wa-1:anna");
     await t.eq("the Android bridge is visible to the UI", `typeof window.UnimsgNative`, "object");

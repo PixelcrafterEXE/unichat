@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { startBackend, DataKeyMismatchError, type KeyWrap } from "@unimsg/host";
 import { applyAutostart, HIDDEN_FLAG, type AutostartEnv } from "./autostart.js";
 import { createDialogs } from "./dialogs.js";
+import { createFileOpener } from "./openfile.js";
 import { createSettingsStore, type SettingsStore } from "./settings.js";
 import { startFileLog } from "./log.js";
 import { appVersion, desktopAsset, readPackageType, replaceAppImage } from "./updater.js";
@@ -210,6 +211,9 @@ app.whenReady().then(async () => {
   ipcMain.handle("core:call", async (e, method: string, params: unknown) => { if (!fromApp(e)) throw new Error("denied"); dialogs.guardCall(String(method), params); return hub.call(method, params); });
   ipcMain.handle("dialog:save", async (e, req: { suggestedName?: string }) => { if (!fromApp(e)) throw new Error("denied"); return dialogs.showSaveDialog(req); });
   ipcMain.handle("dialog:open", async (e) => { if (!fromApp(e)) throw new Error("denied"); return dialogs.showOpenDialog(); });
+  const files = createFileOpener({ tmp: () => app.getPath("temp"), load: (r) => hub.call("attachment", r) as Promise<{ dataBase64: string; mime: string; name?: string }>, openPath: (p) => shell.openPath(p) });
+  files.sweep(); app.on("will-quit", () => files.cleanup());
+  ipcMain.handle("file:open", async (e, req: unknown) => { if (!fromApp(e)) throw new Error("denied"); return files.open(req); });
   ipcMain.handle("dialog:reveal", (e, path: unknown) => { if (!fromApp(e)) throw new Error("denied"); return dialogs.revealInFolder(path); });
   // copying (#104): the page itself may not write the clipboard (only notifications and media are allowed), so the main process does it -- text only, bounded
   ipcMain.handle("clipboard:write", (e, text: unknown) => { if (!fromApp(e)) throw new Error("denied"); if (typeof text !== "string" || text.length > 1_000_000) throw new Error("nothing to copy"); clipboard.writeText(text); });

@@ -5,6 +5,8 @@ contextBridge.exposeInMainWorld("unimsg", {
   showSaveDialog: (req?: { suggestedName?: string }) => ipcRenderer.invoke("dialog:save", req ?? {}),
   showOpenDialog: () => ipcRenderer.invoke("dialog:open"),
   revealInFolder: (path: string) => ipcRenderer.invoke("dialog:reveal", path),
+  // Open a file attachment with the system's default app (main fetches it and writes a temporary copy, see openfile.ts).
+  openAttachment: (req: { chatId: string; messageId: string; attachmentId: string; name?: string }) => ipcRenderer.invoke("file:open", req),
   copyText: (text: string) => ipcRenderer.invoke("clipboard:write", text),
   // Desktop-only shell settings (close to tray, start at login); both calls answer with the full settings.
   getSettings: () => ipcRenderer.invoke("settings:get"),

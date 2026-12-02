@@ -340,6 +340,16 @@ export function loadAttachment(chatId: string, messageId: string, attachmentId: 
   }
   return p;
 }
+/** The desktop app and the phone can open a file attachment with another program (a temporary copy); a browser tab cannot. */
+export const canOpenFiles = () => typeof (window as any).unimsg?.openAttachment === "function" || !!(window as any).UnimsgNative;
+export async function openAttachment(chatId: string, messageId: string, a: Attachment): Promise<void> {
+  try {
+    const shell = (window as any).unimsg, ref = { chatId, messageId, attachmentId: a.id };
+    const r = shell?.openAttachment ? await shell.openAttachment({ ...ref, name: a.name })
+      : await core.call("attachment", { ...ref, urgent: true }).then((f: { dataBase64: string; mime: string; name?: string }) => core.call("$openFile", { file: { dataBase64: f.dataBase64, mime: a.mime || f.mime, name: a.name ?? f.name ?? "" } }));
+    if (r?.error) alert(r.error);
+  } catch (e: any) { alert(String(e?.message ?? e).replace(/^Error invoking remote method '[^']*': (Error: )?/, "") || "This file could not be opened."); }
+}
 /** Pictures that failed (e.g. the phone that holds the account was offline) try again once an account is back (issue #120). */
 const revivers = new Set<() => void>(); let revivalHooked = false;
 function onAccountBack(f: () => void) {

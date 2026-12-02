@@ -44,6 +44,7 @@
 //                                  (ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS) or the settings list as fallback.
 //                                  Result {ignoring:boolean,launched:boolean}
 //   $batteryExemptionState {}      -> {ignoring:boolean, keepAlive:boolean, notifyContent:string, sdk:number}
+//   $openFile {file:{name,mime,dataBase64}}  user tap: a temporary copy is opened with another app (ACTION_VIEW). Result {started:boolean, error?}
 //   $notificationState {}          -> {granted:boolean, sdk:number}   (Android 13+ POST_NOTIFICATIONS)
 //   $requestNotifications {}       user-triggered: system permission dialog, or the app's notification settings once Android stopped asking. Result {launched,granted}
 //   $backupLocate {kind:"whatsapp"|"signal", pick?:boolean}
@@ -71,7 +72,7 @@ export type Frame =
   | { ctl: "state"; accounts: number; sync?: boolean };
 
 /** Methods the native side answers itself for UI requests (kept in sync with NodeBridge.java). */
-export const NATIVE_ONLY_METHODS = ["$requestBatteryExemption", "$batteryExemptionState", "$restartBackend", "$notificationState", "$requestNotifications", "$backupLocate", "$backupCopy", "$backupCopyCancel", "$backupDiscard"] as const;
+export const NATIVE_ONLY_METHODS = ["$requestBatteryExemption", "$batteryExemptionState", "$restartBackend", "$notificationState", "$requestNotifications", "$openFile", "$backupLocate", "$backupCopy", "$backupCopyCancel", "$backupDiscard"] as const;
 
 export const encode = (f: Frame): string => JSON.stringify(f) + "\n";
 

@@ -8,7 +8,7 @@ import { hasMarkup } from "./markup";
 import { withThreadLinks } from "./threadlinks";
 import { placeholderNotice, withOldWaitingGivenUp } from "./waiting";
 import { RichText } from "./RichText";
-import { copyText, downloadText, icsOf, vcardOf, Avatar, CustomEmoji, Linkified, ProviderIcon, QUICK, isCoarse, sq, useLongPress, Ticks, color, core, dayLabel, fmtBytes, fmtDateTime, fmtTime, kindOf, loadAttachment, toBase64, useAttachment, useNearView, type Settings } from "./util";
+import { canOpenFiles, openAttachment, copyText, downloadText, icsOf, vcardOf, Avatar, CustomEmoji, Linkified, ProviderIcon, QUICK, isCoarse, sq, useLongPress, Ticks, color, core, dayLabel, fmtBytes, fmtDateTime, fmtTime, kindOf, loadAttachment, toBase64, useAttachment, useNearView, type Settings } from "./util";
 import { MoreHorizontal, Camera, Check, ChevronDown, Calendar, Clock3, Phone, ShoppingBag, List as ListIcon, CreditCard, ExternalLink, Users as UsersIcon, MousePointerClick, FileQuestion, BarChart3, CheckCircle2, Circle, CheckSquare, Square, Info, LogOut, MessageSquareWarning, RotateCcw, ArrowDown, AlertCircle, Ban, Copy, Download, FileText, Forward, ImageIcon, MapPin, Mic, Paperclip, Pencil, Play, Plus, Reply, SendHorizontal, Smile, SmilePlus, Trash2, User, X } from "./icons";
 import { ReactorsModal, loadMembers, useNames } from "./Reactors";
 import type { VoiceClip } from "./Voice";
@@ -17,7 +17,7 @@ const VideoPlayer = lazy(() => import("./Video").then((m) => ({ default: m.Video
 const VoicePlayer = lazy(() => import("./Voice").then((m) => ({ default: m.VoicePlayer })));
 const VoiceRecorder = lazy(() => import("./Voice").then((m) => ({ default: m.VoiceRecorder })));
 import { EmojiPopover } from "./EmojiPicker";
-import { Pin as PinIcon, PinOff as PinOffIcon, Timer, MessagesSquare } from "./icons";
+import { OpenWith, Pin as PinIcon, PinOff as PinOffIcon, Timer, MessagesSquare } from "./icons";
 import { ExpiryMark } from "./Disappearing";
 import { PinnedBar, pinDurationLabel, usePins } from "./Pins";
 import { loadingLine, type LoadSource } from "./loadsource";
@@ -910,6 +910,7 @@ function MessageMenu(p: { onMore: () => void; onReactors: () => void; onSelect: 
     <button className={danger ? "dangeritem" : ""} onClick={go(onClick)}>{icon}{label}</button>;
   const failed = m.status === "failed";
   const copyImage = m.attachments?.find((a) => a.kind === "image");
+  const openable = canOpenFiles() ? m.attachments?.find((a) => a.kind === "file") : undefined;
   return (
     <div ref={ref} className="ctxmenu" style={{ left: pos.left, top: pos.top }} onMouseDown={(e) => e.stopPropagation()} onContextMenu={(e) => e.preventDefault()} role="menu">
       {!m.deleted && !!m.reactions?.length && <Item icon={<SmilePlus size={15} />} label="Who reacted…" onClick={p.onReactors} />}
@@ -928,6 +929,7 @@ function MessageMenu(p: { onMore: () => void; onReactors: () => void; onSelect: 
             {pinOpen && <div className="ctxsub" role="group" aria-label="Pin for">{caps.pinDurations.map((d) => <button key={d} data-default={d === 604800 ? "" : undefined} onClick={go(() => p.onPin(true, d))}>{pinDurationLabel(d)}</button>)}</div>}</>
           : <Item icon={<PinIcon size={15} />} label="Pin" onClick={() => p.onPin(true)} />)}
         {m.text && <Item icon={<Copy size={15} />} label="Copy text" onClick={() => void copyText(m.text).catch(() => {})} />}
+        {openable && <Item icon={<OpenWith size={15} />} label="Open file" onClick={() => void openAttachment(m.chatId, m.id, openable)} />}
         {copyImage && <Item icon={<Download size={15} />} label="Save image" onClick={async () => { const r = await loadAttachment(m.chatId, m.id, copyImage.id).catch(() => undefined); if (!r) return; const a = document.createElement("a"); a.href = r.url; a.download = copyImage.name ?? r.name ?? "image"; a.click(); }} />}
         {m.fromMe && caps?.edits && m.text && <Item icon={<Pencil size={15} />} label="Edit" onClick={p.onEdit} />}
         {m.fromMe && caps?.deletes && <Item icon={<Trash2 size={15} />} label="Delete for everyone" onClick={p.onDelete} danger />}
@@ -959,8 +961,9 @@ function AttachmentView({ chat, m, a, auto, onImage, size }: { size: number; cha
   if (a.kind === "video")
     return <Suspense fallback={<span className="imgph"><i className="spinner" /></span>}><VideoPlayer a={a} size={size} url={r?.url} failed={failed} onLoad={load} onExpand={(url, at) => onImage({ url: url + (at > 1 ? "#t=" + at.toFixed(1) : ""), name: a.name ?? r?.name, video: true })} /></Suspense>;
   const download = async () => { const x = r ?? await load(); if (!x) return; const el = document.createElement("a"); el.href = x.url; el.download = a.name ?? x.name ?? "file"; el.click(); };
-  return (
+  const card = (
     <button className="filecard" onClick={download} title={a.name}><span className="fileic"><FileText size={20} /></span><span className="fn"><MidName name={a.name ?? "File"} /><small>{[fmtBytes(a.size), (a.name?.includes(".") ? a.name.split(".").pop()!.slice(0, 6).toUpperCase() : a.mime.split("/").pop())].filter(Boolean).join(" · ")}{failed ? " · not available" : ""}</small></span>{failed ? <AlertCircle size={18} /> : <Download size={18} />}</button>);
+  return canOpenFiles() ? <div className="fileopen">{card}<button className="icon" data-act="open-file" title="Open" aria-label={"Open " + (a.name ?? "file")} onClick={() => void openAttachment(m.chatId || chat.id, m.id, a)}><OpenWith size={18} /></button></div> : card;
 }
 
 const TILE = 256, ZOOM = 15, MAP_W = 260, MAP_H = 130;

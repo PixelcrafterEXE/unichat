@@ -172,6 +172,9 @@ public final class NodeBridge {
                 case "$share": // {text?, file?:{name,mime,dataBase64}}: hand a message to Android's share sheet (issue #82)
                     replyToUi(id, share(c, p));
                     return true;
+                case "$openFile": // {file:{name,mime,dataBase64}}: open an attachment with another app (user tap)
+                    replyToUi(id, openFile(c, p));
+                    return true;
                 case "$notificationState":
                     replyToUi(id, new JSONObject().put("granted", MainActivity.notificationsGranted(c)).put("sdk", Build.VERSION.SDK_INT));
                     return true;
@@ -308,19 +311,8 @@ public final class NodeBridge {
         final JSONObject file = p.optJSONObject("file");
         Intent send = new Intent(Intent.ACTION_SEND);
         if (file != null) {
-            byte[] bytes;
-            try { bytes = android.util.Base64.decode(file.optString("dataBase64", ""), android.util.Base64.DEFAULT); }
-            catch (IllegalArgumentException e) { Log.w(TAG, "share: undecodable attachment", e); return fail("This attachment could not be read, so it was not shared."); }
-            if (bytes.length == 0) return fail("This attachment is empty, so there is nothing to share.");
-            if (bytes.length > MAX_SHARE_BYTES) return fail("This file is too large to share from UniChat (the limit is 64 MB).");
-            java.io.File dir = new java.io.File(c.getCacheDir(), SHARE_DIR);
-            sweepShared(dir);
-            if (!dir.isDirectory() && !dir.mkdirs()) return fail("UniChat cannot prepare the file for sharing on this phone.");
-            java.io.File f = new java.io.File(dir, shareName(file.optString("name", "")));
-            try (java.io.FileOutputStream out = new java.io.FileOutputStream(f)) { out.write(bytes); }
             Uri uri;
-            try { uri = androidx.core.content.FileProvider.getUriForFile(c, c.getPackageName() + ".fileprovider", f); }
-            catch (IllegalArgumentException e) { Log.w(TAG, "FileProvider has no root for " + f.getPath(), e); return fail("This build cannot share files. Please report this."); }
+            try { uri = cacheCopy(c, file); } catch (CopyFailed e) { return fail(e.getMessage()); }
             send.setType(mimeOf(file.optString("mime", ""))).putExtra(Intent.EXTRA_STREAM, uri);
             if (!text.isEmpty()) send.putExtra(Intent.EXTRA_TEXT, text);
         } else {
@@ -333,6 +325,44 @@ public final class NodeBridge {
         android.app.Activity a = MainActivity.onScreen();
         try { if (a != null) a.startActivity(chooser); else c.startActivity(chooser); }
         catch (Exception e) { Log.w(TAG, "no activity for the share intent", e); return fail("This phone has nothing to share with: " + e.getClass().getSimpleName() + "."); }
+        return new JSONObject().put("started", true);
+    }
+
+    /** Why an attachment could not be copied out for another app; the message is shown to the user. */
+    private static final class CopyFailed extends Exception { CopyFailed(String m) { super(m); } }
+
+    /** Writes {name,dataBase64} into the cache and returns the content:// URI another app can be allowed to read. */
+    private static Uri cacheCopy(Context c, JSONObject file) throws Exception {
+        byte[] bytes;
+        try { bytes = android.util.Base64.decode(file.optString("dataBase64", ""), android.util.Base64.DEFAULT); }
+        catch (IllegalArgumentException e) { Log.w(TAG, "undecodable attachment", e); throw new CopyFailed("This attachment could not be read."); }
+        if (bytes.length == 0) throw new CopyFailed("This attachment is empty.");
+        if (bytes.length > MAX_SHARE_BYTES) throw new CopyFailed("This file is too large to hand to another app (the limit is 64 MB).");
+        java.io.File dir = new java.io.File(c.getCacheDir(), SHARE_DIR);
+        sweepShared(dir);
+        if (!dir.isDirectory() && !dir.mkdirs()) throw new CopyFailed("UniChat cannot prepare the file on this phone.");
+        java.io.File f = new java.io.File(dir, shareName(file.optString("name", "")));
+        try (java.io.FileOutputStream out = new java.io.FileOutputStream(f)) { out.write(bytes); }
+        try { return androidx.core.content.FileProvider.getUriForFile(c, c.getPackageName() + ".fileprovider", f); }
+        catch (IllegalArgumentException e) { Log.w(TAG, "FileProvider has no root for " + f.getPath(), e); throw new CopyFailed("This build cannot hand files to other apps. Please report this."); }
+    }
+
+    /** Opens an attachment with the app the user has for its type. App packages are refused (updates go through $installApk). */
+    private static JSONObject openFile(Context c, JSONObject p) throws Exception {
+        JSONObject file = p.optJSONObject("file");
+        if (file == null) return fail("There is no file to open.");
+        String name = shareName(file.optString("name", "")), mime = mimeOf(file.optString("mime", ""));
+        int dot = name.lastIndexOf('.');
+        String byExt = dot < 0 ? null : android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substring(dot + 1).toLowerCase(java.util.Locale.ROOT));
+        if (mime.equals("application/octet-stream") && byExt != null) mime = byExt;
+        if (name.toLowerCase(java.util.Locale.ROOT).endsWith(".apk") || mime.equals("application/vnd.android.package-archive"))
+            return fail("This is an app file, so UniChat does not open it directly. Download it if you trust it.");
+        Uri uri;
+        try { uri = cacheCopy(c, file); } catch (CopyFailed e) { return fail(e.getMessage()); }
+        Intent view = new Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        android.app.Activity a = MainActivity.onScreen();
+        try { if (a != null) a.startActivity(view); else c.startActivity(view); }
+        catch (Exception e) { Log.w(TAG, "no activity for the view intent", e); return fail("No app on this phone can open this kind of file."); }
         return new JSONObject().put("started", true);
     }
 

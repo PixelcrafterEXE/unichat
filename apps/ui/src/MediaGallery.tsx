@@ -4,8 +4,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Attachment, Chat, Message } from "./types";
 import { cardsOf } from "./types";
 import { VoicePlayer } from "./Voice";
-import { ChevronLeft, ChevronRight, Download, ExternalLink, FileText, ImageIcon, Link2, Mic, Play, X } from "./icons";
-import { core, fmtDate, fmtBytes, fmtDuration, loadAttachment, useAttachment } from "./util";
+import { ChevronLeft, ChevronRight, Download, ExternalLink, FileText, ImageIcon, Link2, OpenWith, Mic, Play, X } from "./icons";
+import { canOpenFiles, openAttachment, core, fmtDate, fmtBytes, fmtDuration, loadAttachment, useAttachment } from "./util";
 const fmtTime = (t: string) => fmtDate(t);
 
 export type MediaTab = "media" | "files" | "links" | "voice";
@@ -161,6 +161,7 @@ function FileRow({ chat, it, onJump }: { chat: Chat; it: MItem; onJump: () => vo
         <span className="mgfi" style={{ ["--ext" as string]: EXT[ext] ?? "var(--accent)" }}><FileText size={20} />{ext && <b>{ext.slice(0, 4)}</b>}</span>
         <span className="mgtext"><MidEllipsis text={name} /><small>{[a.size ? fmtBytes(a.size) : "", fmtTime(it.m.time), it.m.fromMe ? "You" : it.m.sender].filter(Boolean).join(" · ")}</small></span>
       </button>
+      {canOpenFiles() && <button type="button" className="icon mgshow" data-act="open-file" title="Open" aria-label={`Open ${name}`} onClick={() => void openAttachment(it.m.chatId || chat.id, it.m.id, a)}><OpenWith size={16} /></button>}
       <button type="button" className="icon mgshow" title="Show in chat" aria-label="Show in chat" onClick={onJump}><ExternalLink size={16} /></button>
     </div>);
 }
