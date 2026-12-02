@@ -291,6 +291,7 @@ export function describeOther(c: proto.IMessage): Described | "skip" | undefined
   if (c.pinInChatMessage) return { text: c.pinInChatMessage.type === 2 ? "Unpinned a message" : "Pinned a message", system: true };
   if (c.keepInChatMessage || c.albumMessage || c.placeholderMessage || c.statusMentionMessage || c.pollResultSnapshotMessage ||
       c.messageHistoryBundle || c.messageHistoryNotice || c.limitSharingMessage || c.groupStatusMentionMessage || c.associatedChildMessage) return "skip";
+  if (c.encReactionMessage) return "skip"; // a reaction in a community / announcement group: never a message of its own
   if (c.requestPhoneNumberMessage) return { text: "Asked for your phone number", context: c.requestPhoneNumberMessage.contextInfo };
   if (c.stickerPackMessage) return { text: "Sticker pack", card: { kind: "other", title: "Sticker pack" } };
   return undefined;

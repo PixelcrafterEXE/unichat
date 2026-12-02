@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { CoreEvent } from "@unimsg/core";
-import factory from "./index.js";
+import factory, { noteStanza } from "./index.js";
 import { encryptVote } from "./poll.js";
 import { optionId } from "./map.js";
 
@@ -639,6 +639,23 @@ function resendSetup() {
   return { ...t, p, asked, handlers };
 }
 const cipher = (chat: string, id: string, part?: string) => ({ key: { remoteJid: chat, id, fromMe: false, ...(part ? { participant: part } : {}) }, messageTimestamp: 30, messageStubType: proto.WebMessageInfo.StubType.CIPHERTEXT });
+
+test("reactions never count as messages: encrypted ones (communities) and ones that fail to decrypt leave no message and no unread", async () => {
+  const { p, events, done } = resendSetup();
+  try {
+    p.intake({ key: { remoteJid: G, id: "er1", fromMe: false, participant: CREATOR }, messageTimestamp: 30, message: { encReactionMessage: { encPayload: new Uint8Array([1]) } } }, true);
+    noteStanza({ attrs: { id: "er2", from: G, participant: CREATOR, type: "reaction" }, content: [{ tag: "enc", attrs: { type: "skmsg" } }] } as never);
+    p.intake(cipher(G, "er2", CREATOR), true);
+    assert.equal(p.store.find(G, "er1"), undefined); assert.equal(p.store.find(G, "er2"), undefined);
+    assert.ok(!p.store.data.chats[G]?.unread); assert.equal(events.filter((e) => e.type === "message").length, 0); assert.equal(p.resend.size(), 0);
+    noteStanza({ attrs: { id: "tx1", from: G, participant: CREATOR, type: "text" }, content: [] } as never);
+    p.intake(cipher(G, "tx1", CREATOR), true);
+    assert.match(p.store.find(G, "tx1")!.m.text, WAIT_RE); assert.equal(p.store.data.chats[G]?.unread, 1, "a real message still counts");
+    const { isRealMessage } = await import("@whiskeysockets/baileys/lib/Utils/process-message.js" as string);
+    assert.equal(isRealMessage({ key: {}, message: { encReactionMessage: { encPayload: new Uint8Array([1]) } } }, ""), false, "Baileys does not count it either");
+    assert.equal(isRealMessage({ key: {}, message: { conversation: "hi" } }, ""), true);
+  } finally { done(); }
+});
 
 test("each undecryptable message gets a placeholder and exactly one resend request", async () => {
   const { p, asked, done } = resendSetup();

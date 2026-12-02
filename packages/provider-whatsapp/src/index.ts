@@ -115,12 +115,12 @@ const noise = new NoiseCounter();
  * was encrypted (msg / pkmsg / skmsg). Baileys logs a failed decrypt with the message key only; this says WHO and HOW (issue #117).
  * Never content or numbers. At most 500 entries.
  */
-const STANZAS = new Map<string, { form: "pn" | "lid" | "?"; dev: number; enc: string }>();
+const STANZAS = new Map<string, { form: "pn" | "lid" | "?"; dev: number; enc: string; type?: string }>();
 export function noteStanza(n: { attrs?: Record<string, string>; content?: unknown }) {
   const a = n?.attrs; if (!a?.id) return;
   const from = a.participant || a.from || "", m = /^[^:@]+(?::(\d+))?@/.exec(from);
   const enc = Array.isArray(n.content) ? (n.content as { tag?: string; attrs?: Record<string, string> }[]).filter((c) => c?.tag === "enc").map((c) => c.attrs?.type ?? "?").join(",") : "";
-  STANZAS.set(a.id, { form: from.includes("@lid") ? "lid" : from.includes("@s.whatsapp.net") ? "pn" : "?", dev: m?.[1] ? Number(m[1]) : 0, enc });
+  STANZAS.set(a.id, { form: from.includes("@lid") ? "lid" : from.includes("@s.whatsapp.net") ? "pn" : "?", dev: m?.[1] ? Number(m[1]) : 0, enc, type: a.type });
   if (STANZAS.size > 500) STANZAS.delete(STANZAS.keys().next().value!);
 }
 const TRACE = process.env.UNICHAT_STANZA_TRACE === "1"; // TEMPORARY diagnostics for the poll problem: structure of poll stanzas / receipts, no content
@@ -881,6 +881,7 @@ class WhatsAppConnector implements Connector {
     let waiting = false;
     let ex = extract(normalizeMessageContent(w.message));
     if (!ex && w.messageStubType === proto.WebMessageInfo.StubType.CIPHERTEXT) {
+      if (STANZAS.get(id)?.type === "reaction") return undefined; // a reaction that did not decrypt: no placeholder, no unread
       // not decrypted (yet): keep a placeholder with the same id; the retried message replaces it
       ex = { text: WAITING_TEXT, card: { ...WAITING_CARD } };
       waiting = true;

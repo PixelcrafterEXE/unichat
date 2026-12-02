@@ -5,7 +5,7 @@ settings:
   excludeLinksFromLockfile: false
 
 patchedDependencies:
-  '@whiskeysockets/baileys@6.7.24': c319b6c9dc0ea11865ab4fcd8ffdf2e02d2efcf74edcbd40e8c32dcd1d1492b3
+  '@whiskeysockets/baileys@6.7.24': daebc0947425fcfc5e56b7c7d42a9e53796b97247219bf00c05102c6b40fedaf
 
 importers:
 
@@ -323,7 +323,7 @@ importers:
         version: link:../core
       '@whiskeysockets/baileys':
         specifier: 6.7.24
-        version: 6.7.24(patch_hash=c319b6c9dc0ea11865ab4fcd8ffdf2e02d2efcf74edcbd40e8c32dcd1d1492b3)(debug@4.4.3(supports-color@7.2.0))(jimp@1.6.1(supports-color@7.2.0))(sharp@0.35.5(@types/node@22.20.5))(supports-color@7.2.0)
+        version: 6.7.24(patch_hash=daebc0947425fcfc5e56b7c7d42a9e53796b97247219bf00c05102c6b40fedaf)(debug@4.4.3(supports-color@7.2.0))(jimp@1.6.1(supports-color@7.2.0))(sharp@0.35.5(@types/node@22.20.5))(supports-color@7.2.0)
       jimp:
         specifier: 1.6.1
         version: 1.6.1(supports-color@7.2.0)
@@ -4443,7 +4443,7 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  '@whiskeysockets/baileys@6.7.24(patch_hash=c319b6c9dc0ea11865ab4fcd8ffdf2e02d2efcf74edcbd40e8c32dcd1d1492b3)(debug@4.4.3(supports-color@7.2.0))(jimp@1.6.1(supports-color@7.2.0))(sharp@0.35.5(@types/node@22.20.5))(supports-color@7.2.0)':
+  '@whiskeysockets/baileys@6.7.24(patch_hash=daebc0947425fcfc5e56b7c7d42a9e53796b97247219bf00c05102c6b40fedaf)(debug@4.4.3(supports-color@7.2.0))(jimp@1.6.1(supports-color@7.2.0))(sharp@0.35.5(@types/node@22.20.5))(supports-color@7.2.0)':
     dependencies:
       '@cacheable/node-cache': 1.7.6
       '@hapi/boom': 9.1.4

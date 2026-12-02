@@ -56,3 +56,15 @@ index a3ccfe6d7573006a65b34b0d88fb9f8bb8101278..cba299bfc77c006b2c05fe7bcceb2709
                          if (msg.senderKeyDistributionMessage) {
                              //eslint-disable-next-line max-depth
                              try {
+diff --git a/lib/Utils/process-message.js b/lib/Utils/process-message.js
+index f94b53a17b39d1adafffa3c567d2a3445b162e76..cacb2c411caa40f91d7bc74335150de521b41c98 100644
+--- a/lib/Utils/process-message.js
++++ b/lib/Utils/process-message.js
+@@ -53,6 +53,7 @@ export const isRealMessage = (message, meId) => {
+         hasSomeContent &&
+         !normalizedContent?.protocolMessage &&
+         !normalizedContent?.reactionMessage &&
++        !normalizedContent?.encReactionMessage && // UniChat patch: a reaction never counts as unread
+         !normalizedContent?.pollUpdateMessage);
+ };
+ export const shouldIncrementChatUnread = (message) => !message.key.fromMe && !message.messageStubType;
