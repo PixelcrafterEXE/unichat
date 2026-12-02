@@ -7,6 +7,7 @@ import { placeholderOf } from "../../../packages/core/src/placeholder";
 import { hasMarkup } from "./markup";
 import { withThreadLinks } from "./threadlinks";
 import { placeholderNotice, withOldWaitingGivenUp } from "./waiting";
+import { withoutHdTwins } from "./hdpairs";
 import { RichText } from "./RichText";
 import { wireAttachment, canOpenFiles, openAttachment, copyText, downloadText, icsOf, vcardOf, Avatar, CustomEmoji, Linkified, ProviderIcon, QUICK, isCoarse, sq, useLongPress, Ticks, color, core, dayLabel, fmtBytes, fmtDateTime, fmtTime, kindOf, loadAttachment, useAttachment, useNearView, type Settings } from "./util";
 import { MoreHorizontal, Camera, Check, ChevronDown, Calendar, Clock3, Phone, ShoppingBag, List as ListIcon, CreditCard, ExternalLink, Users as UsersIcon, MousePointerClick, FileQuestion, BarChart3, CheckCircle2, Circle, CheckSquare, Square, Info, LogOut, MessageSquareWarning, RotateCcw, ArrowDown, AlertCircle, Ban, Copy, Download, FileText, Forward, ImageIcon, MapPin, Mic, Paperclip, Pencil, Play, Plus, Reply, SendHorizontal, Smile, SmilePlus, Trash2, User, X } from "./icons";
@@ -181,7 +182,7 @@ export default function Conversation(p: Props) {
 
   // a discarded failed send (marked deleted, see discardFailed) is gone from the chat
   const shown = useMemo(() => { const prov = (cid: string) => (members?.find((c) => c.id === cid) ?? chat).provider;
-    return withOldWaitingGivenUp(withThreadLinks(messages.filter((m) => !(m.fromMe && m.status === "failed" && m.deleted)), prov), prov); }, [messages, members, chat]);
+    return withoutHdTwins(withOldWaitingGivenUp(withThreadLinks(messages.filter((m) => !(m.fromMe && m.status === "failed" && m.deleted)), prov), prov), prov); }, [messages, members, chat]);
   // ---- windowed message list: past WIN_MIN messages only the ones near the viewport are in the DOM (heights are measured, unmeasured ones estimated)
   const win = shown.length > WIN_MIN;
   const anchorTop = useRef(0), idxRef = useRef(new Map<string, number>()), anchor = useRef<{ k: string; o: number } | null>(null), selfScroll = useRef(0);
