@@ -468,7 +468,7 @@ html:not(.bubbles) .msg.merged:not(.grouped) .foot .netbadge { display: none; } 
 
 .fieldhelp { margin: 4px 0 8px; font-size: 13px; color: var(--muted); } .fieldhelp summary { cursor: pointer; color: var(--accent); } .fieldhelp ol { margin: 6px 0 6px 18px; padding: 0; } .fieldhelp li { margin: 3px 0; } .fieldwrap { display: block; }
 
-.chatabout h4 { display: flex; align-items: center; gap: 6px; } .chatabout h4 .icon { padding: 2px; } .chatabout textarea { width: 100%; resize: vertical; background: var(--input); border: 0; border-radius: 6px; padding: 8px; } .aboutbtns { display: flex; gap: 6px; margin-top: 6px; }
+.chatabout h4 { display: flex; align-items: center; gap: 6px; } .chatabout h4 .icon { padding: 2px; } .chatabout textarea { width: 100%; resize: vertical; background: var(--input); border: 0; border-radius: 6px; padding: 8px; } .aboutbtns { display: flex; gap: 6px; margin-top: 6px; } .aboutbtns button { margin: 0; padding: 8px 16px; }
 
 .nickform { margin: 10px 0; } .nickform label { display: block; } .nickbtns { display: flex; gap: 6px; margin-top: 6px; }
 
