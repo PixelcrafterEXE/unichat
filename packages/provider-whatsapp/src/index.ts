@@ -1003,6 +1003,7 @@ class WhatsAppConnector implements Connector {
     this.learnFromKey(w.key);
     const known = this.store.find(chatId, id);
     if (known) { this.markDeleted(chatId, known, emit); return; }
+    if (this.store.data.msgs[chatId]?.some((x) => x.hdId === id)) return; // the HD copy of a picture we show once
     const fromMe = w.key.fromMe ? !!orig.fromMe : (!orig.fromMe && this.isMe(orig.participant));
     const part = orig.participant ?? (orig.fromMe ? undefined : w.key.participant ?? undefined);
     const senderId = fromMe ? this.selfId() : isGroupJid(chatId) ? (part ? this.cj(part) : chatId) : chatId;
@@ -1248,12 +1249,37 @@ class WhatsAppConnector implements Connector {
     if (content?.pollUpdateMessage) { this.handleVote(w, content.pollUpdateMessage); return undefined; }
     if (content?.pinInChatMessage) { this.handlePin(w, content.pinInChatMessage, content.messageContextInfo ?? w.message?.messageContextInfo); return undefined; }
     if (content?.secretEncryptedMessage?.secretEncType === proto.Message.SecretEncryptedMessage.SecretEncType.EVENT_EDIT) { this.handleEventEdit(w, content.secretEncryptedMessage); return undefined; }
+    if (this.foldHd(w, content, emit)) return undefined;
     const m = this.ingest(w, live, emit, historical);
     if (m?.poll && w.key.id) {
       const waiting = this.pendingVotes.get(w.key.id);
       if (waiting) { this.pendingVotes.delete(w.key.id); for (const v of waiting) this.guard("poll-vote", () => { this.intake(v, false); })(); }
     }
     return m;
+  }
+
+  /**
+   * A picture / video sent in HD arrives as TWO messages: the standard one and, seconds later, the HD copy that names it as its parent.
+   * The HD file replaces the standard one in the first message. True = done, no message of its own. Parent unknown: shown on its own.
+   */
+  private foldHd(w: WAMessage, c: proto.IMessage | undefined, emit: boolean): boolean {
+    const media = c?.imageMessage ?? c?.videoMessage, id = w.key.id;
+    if (!media || !id) return false;
+    const assoc = c?.messageContextInfo?.messageAssociation ?? w.message?.messageContextInfo?.messageAssociation;
+    const T = proto.MessageAssociation.AssociationType, P = proto.ContextInfo.PairedMediaType, paired = media.contextInfo?.pairedMediaType;
+    const hd = assoc?.associationType === T.HD_IMAGE_DUAL_UPLOAD || assoc?.associationType === T.HD_VIDEO_DUAL_UPLOAD || paired === P.HD_IMAGE_CHILD || paired === P.HD_VIDEO_CHILD;
+    const parentId = hd ? assoc?.parentMessageKey?.id ?? media.contextInfo?.stanzaId : undefined;
+    if (!parentId) return false;
+    const r = this.mapMessage(w), p = r && this.store.find(r.chatId, parentId);
+    if (!r || !p || p.m.senderId !== r.s.m.senderId || p.m.fromMe !== r.s.m.fromMe) return false;
+    if (p.hdId === id || p.m.deleted) return true;
+    const old = p.m.attachments?.[0], att = r.s.m.attachments?.[0], desc = att && r.s.att?.[att.id];
+    if (this.store.find(r.chatId, id) || !old || !att || !desc || old.kind !== att.kind) return false; // already shown on its own, or not the same kind of file
+    const next = { ...att, id: "hd", ...(old.thumbnailDataUrl ? { thumbnailDataUrl: old.thumbnailDataUrl } : {}) }; // its own id: the cached standard file is not reused
+    p.att = { ...p.att, hd: desc }; p.hdId = id; p.m.attachments = [next, ...p.m.attachments!.slice(1)];
+    this.store.touch();
+    if (emit) this.emit({ type: "message-update", data: { chatId: r.chatId, messageId: parentId, patch: { attachments: p.m.attachments } } });
+    return true;
   }
 
   /** Counts-only diagnostics for every poll vote (never ids, names or text). */
