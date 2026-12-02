@@ -25,6 +25,10 @@
       try { window.__unimsgSyncLink = m.url; window.dispatchEvent(new CustomEvent("unimsg-sync-link", { detail: { url: m.url } })); } catch (e) { /* ignore */ }
       return;
     }
+    if (m.ctl === "share-in") { // another app shared something: the UI takes it with $takeShare
+      try { window.dispatchEvent(new CustomEvent("unimsg-share-in")); } catch (e) { /* ignore */ }
+      return;
+    }
     var p = pending[m.id];
     if (!p) return;
     delete pending[m.id];

@@ -385,6 +385,9 @@ export default function Conversation(p: Props) {
   );
 }
 const drafts = new Map<string, string>(); // unsent text survives switching chats
+/** Text and files shared into the app from outside (Android), waiting for the composer of their chat. Never sent by itself. */
+const staged = new Map<string, { text?: string; files: File[] }>();
+export function stageForChat(chatId: string, s: { text?: string; files: File[] }) { staged.set(chatId, s); dispatchEvent(new CustomEvent("unimsg-staged")); }
 const draftMentions = new Map<string, Map<string, string>>(); // chat id -> (member id -> name) picked from the @ autocomplete in the unsent text
 /** Structured mentions for `text`: every `@Name` of a picked member (word-bounded, longest name first, no overlaps) with its offsets. */
 export function mentionsIn(text: string, picked: Map<string, string>): { id: string; name: string; start: number; length: number }[] {
@@ -466,6 +469,14 @@ function Composer({ chat, target, viaSelect, caps, settings, reply, editing, kno
     setPending((p) => [...p, ...files.map((f) => ({ id: nextId.current++, blob: f, name: f.name, mime: f.type || "application/octet-stream", kind: kindOf(f.type),
       preview: f.type.startsWith("image/") ? URL.createObjectURL(f) : undefined }))]);
   };
+  useEffect(() => {
+    const take = () => {
+      const s = staged.get(chat.id); if (!s) return; staged.delete(chat.id);
+      if (s.text) setText((t) => (t ? t + "\n" + s.text : s.text!));
+      if (s.files.length) { if (caps?.attachments) addFiles(s.files); else alert("Files cannot be sent in this chat."); }
+    };
+    take(); addEventListener("unimsg-staged", take); return () => removeEventListener("unimsg-staged", take);
+  }, [chat.id, caps?.attachments]); // eslint-disable-line react-hooks/exhaustive-deps
   useImperativeHandle(ref, () => ({ focus: () => ta.current?.focus(), setText, addFiles, resend: (pl: object) => sendRaw(pl) }));
 
   useEffect(() => { const t = ta.current; if (t) { t.style.height = "auto"; t.style.height = Math.min(t.scrollHeight, 180) + "px"; } }, [text]);

@@ -537,6 +537,7 @@ export function mockTransport() {
           if (c?.kind === "dm") return [{ id: c.id, name: c.name, handle: c.provider === "matrix" ? c.id.split(":").slice(1).join(":") : "+49 151 " + (1000 + (c.name.length * 137) % 9000), avatarUrl: undefined }];
           return membersOf(p.chatId); }
         // Android share sheet (issue #82): the fake backend only records what the UI handed over
+        case "$takeShare": { const r = (globalThis as any).__shareIn ?? null; (globalThis as any).__shareIn = undefined; return r; }
         case "$share": (globalThis as any).__lastShare = p; return { started: true };
         case "attachment": { if ((globalThis as any).__attachOffline) throw new Error("MSPhone is offline, so you can't do that now: this account is read-only until it is back."); const f = files.get(`${p.messageId}|${p.attachmentId}`) ?? (BIG ? BIG_FILE : undefined); if (!f) throw new Error("attachment expired"); return { dataBase64: f.b64, mime: f.mime, name: f.name }; }
         case "send": {

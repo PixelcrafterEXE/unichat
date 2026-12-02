@@ -10,6 +10,7 @@
 //                    {"ctl":"notify","chatId","messageId","title","body","avatar"?}  show a local notification (only sent while the UI is in the background);
 //                                                                      starred = a starred (prioritized) chat: posted on the "Starred chats" channel
 //                                                                      avatar = optional base64 PNG/JPEG/WebP (<= ~64 KB) of the chat, shown as the large icon; never sent when notifyContent is "hidden"
+//                    {"ctl":"share-targets","list":[{chatId,name,group,avatar?}]}  the quick options of the share sheet (empty = none)
 //                    {"ctl":"notify-clear","chatIds":[...]}           take those chats' notifications down again: they have been read (in the app, by the
 //                                                                      "Mark as read" action, or on another device). An empty list clears every message notification.
 //                    {"ctl":"state","accounts":N,"sync":bool}          number of configured accounts and whether this device is in a sync group (sent after "ready" and whenever it changes);
@@ -45,6 +46,8 @@
 //                                  Result {ignoring:boolean,launched:boolean}
 //   $batteryExemptionState {}      -> {ignoring:boolean, keepAlive:boolean, notifyContent:string, sdk:number}
 //   $openFile {file:{name,mime,dataBase64}}  user tap: a temporary copy is opened with another app (ACTION_VIEW). Result {started:boolean, error?}
+//   $takeShare {}                  what another app shared into UniChat, once: null | {text?, chatId? (a quick option was tapped), files:[{name,mime,dataBase64}], error?}.
+//                                  The native side announces it with {"ctl":"share-in"} (DOM event unimsg-share-in); it waits until the UI takes it.
 //   $notificationState {}          -> {granted:boolean, sdk:number}   (Android 13+ POST_NOTIFICATIONS)
 //   $requestNotifications {}       user-triggered: system permission dialog, or the app's notification settings once Android stopped asking. Result {launched,granted}
 //   $backupLocate {kind:"whatsapp"|"signal", pick?:boolean}
@@ -69,10 +72,11 @@ export type Frame =
   | { ctl: "ready"; protocol: number; node: string; sqlite: string }
   | { ctl: "notify"; chatId: string; messageId: string; title: string; body: string; avatar?: string; starred?: boolean; text?: string; sender?: string; group?: boolean; time?: number }
   | { ctl: "notify-clear"; chatIds: string[] }
+  | { ctl: "share-targets"; list: { chatId: string; name: string; group: boolean; avatar?: string }[] }
   | { ctl: "state"; accounts: number; sync?: boolean };
 
 /** Methods the native side answers itself for UI requests (kept in sync with NodeBridge.java). */
-export const NATIVE_ONLY_METHODS = ["$requestBatteryExemption", "$batteryExemptionState", "$restartBackend", "$notificationState", "$requestNotifications", "$openFile", "$backupLocate", "$backupCopy", "$backupCopyCancel", "$backupDiscard"] as const;
+export const NATIVE_ONLY_METHODS = ["$requestBatteryExemption", "$batteryExemptionState", "$restartBackend", "$notificationState", "$requestNotifications", "$openFile", "$takeShare", "$backupLocate", "$backupCopy", "$backupCopyCancel", "$backupDiscard"] as const;
 
 export const encode = (f: Frame): string => JSON.stringify(f) + "\n";
 

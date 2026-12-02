@@ -119,6 +119,7 @@ public final class NodeBridge {
     // ---- page -> backend ------------------------------------------------------------------------------------------------
     public void onUiMessage(String line, JavaScriptReplyProxy reply) {
         ui = reply; // the newest page instance wins (a reload creates a new proxy)
+        if (pendingChat != null) main.postDelayed(this::deliverChat, 1500);
         if (pendingSyncLink != null) main.postDelayed(this::deliverSyncLink, 1500); // a link that arrived before the page: the UI is mounted by now
         if (line == null || !line.startsWith("{\"id\":")) return; // {"hello":1}
         long id = parseId(line);
@@ -175,6 +176,10 @@ public final class NodeBridge {
                 case "$openFile": // {file:{name,mime,dataBase64}}: open an attachment with another app (user tap)
                     replyToUi(id, openFile(c, p));
                     return true;
+                case "$takeShare": { // what another app shared into UniChat (node/ShareIn.java), handed over once
+                    pushToUi("{\"id\":" + id + ",\"result\":" + ShareIn.take() + "}");
+                    return true;
+                }
                 case "$notificationState":
                     replyToUi(id, new JSONObject().put("granted", MainActivity.notificationsGranted(c)).put("sdk", Build.VERSION.SDK_INT));
                     return true;
@@ -489,7 +494,17 @@ public final class NodeBridge {
         pushToUi("{\"ctl\":\"sync-link\",\"url\":" + JSONObject.quote(u) + "}");
     }
 
-    public void openChat(String chatId) { pushToUi("{\"ctl\":\"open-chat\",\"chatId\":" + JSONObject.quote(chatId) + "}"); }
+    /** Something was shared into UniChat. A page that is not up yet asks by itself ($takeShare) once its chat list is there. */
+    void announceShare() { pushToUi("{\"ctl\":\"share-in\"}"); }
+
+    private volatile String pendingChat;
+    public void openChat(String chatId) { pendingChat = chatId; deliverChat(); }
+    private void deliverChat() {
+        String id = pendingChat;
+        if (id == null || ui == null) return; // cold start (a quick option, a notification): delivered once the page is there
+        pendingChat = null;
+        pushToUi("{\"ctl\":\"open-chat\",\"chatId\":" + JSONObject.quote(id) + "}");
+    }
 
     private void sendControl(String method, String paramsJson) {
         long id = -controlIds.incrementAndGet();
@@ -569,6 +584,9 @@ public final class NodeBridge {
                     for (int i = 0; i < ids.length(); i++) Notifier.clearChat(app, ids.optString(i));
                     break;
                 }
+                case "share-targets":
+                    if (app != null) ShareIn.publish(app, o.optJSONArray("list"));
+                    break;
                 case "state":
                     if (prefs != null) { prefs.setAccountCount(o.optInt("accounts", 0)); prefs.setSyncGroup(o.optBoolean("sync", false)); }
                     if (app != null) NodeService.refreshNotification(app);

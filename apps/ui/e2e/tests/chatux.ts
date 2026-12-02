@@ -134,6 +134,19 @@ export default [
     await t.shot("file-open");
   }, { init: `window.__opened = []; window.unimsg = { openAttachment: async (r) => { window.__opened.push(r); return window.__openAnswer ?? { ok: true }; } };` }),
 
+  test("Android: shared text and files wait in the composer of the picked chat, nothing is sent", async (t) => {
+    await t.open("");
+    await t.ok("the picker opens", `[...document.querySelectorAll('.modal')].some((m) => /Share to/.test(m.textContent))`);
+    await t.ok("read-only and merged-away chats are not offered, others are", `document.querySelectorAll('.modal .pick .rowbtn').length > 3`);
+    await t.click(".modal .pick .rowbtn", "Family");
+    await t.ok("the text is in that chat's composer", `document.querySelector('textarea')?.value === 'look at this https://example.org'`);
+    await t.ok("the file is attached", `document.body.innerText.includes('shared.txt')`);
+    await t.eq("nothing was sent", `(window.__mockSendLog ?? []).length`, 0);
+    await t.shot("share-in");
+    await t.ev(`(window.__shareIn = { text: 'for Anna', files: [], chatId: 'wa-1:anna' }, dispatchEvent(new CustomEvent('unimsg-share-in')))`);
+    await t.ok("a quick option goes straight to its chat", `!document.querySelector('.modal') && document.querySelector('textarea')?.value === 'for Anna'`);
+  }, { init: `window.UnimsgNative = { call: () => {} }; window.__shareIn = { text: 'look at this https://example.org', files: [{ name: 'shared.txt', mime: 'text/plain', dataBase64: btoa('hello') }] };` }),
+
   test("Android: the message menu offers Share, which hands the message text to the system (#82)", async (t) => {
     await t.open("&chat=wa-1:anna");
     await t.eq("the Android bridge is visible to the UI", `typeof window.UnimsgNative`, "object");

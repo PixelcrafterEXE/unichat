@@ -69,10 +69,10 @@ export function ContactModal({ known, onSend, onClose }: { known: Contact[]; onS
   );
 }
 
-export function ForwardModal({ chats, onPick, onClose }: { chats: Chat[]; onPick: (c: Chat) => void; onClose: () => void }) {
+export function ForwardModal({ chats, onPick, onClose, title = "Forward to…" }: { chats: Chat[]; onPick: (c: Chat) => void; onClose: () => void; title?: string }) {
   const [q, setQ] = useState("");
   return (
-    <Modal title="Forward to…" onClose={onClose}>
+    <Modal title={title} onClose={onClose}>
       <input autoFocus placeholder="Search chats" value={q} onChange={(e) => setQ(e.target.value)} />
       <ul className="pick tall">{chats.filter((c) => c.provider !== "mesh" && c.name.toLowerCase().includes(q.toLowerCase())).map((c) => (
         <li key={c.id}><button className="rowbtn" onClick={() => onPick(c)}><Avatar name={c.name} url={c.avatarUrl} of={{ kind: "chat", id: c.id }} size={28} provider={c.provider} /> {c.name}</button></li>))}</ul>
