@@ -73,7 +73,7 @@ for (const mode of ["bot", "user"] as const) await probe(`discord:fake-gateway($
 await offlineStart("discord", (await import("../../../packages/provider-discord/src/index.ts")).default);
 
 await probe("instagram:load", async () => { const f = (await import("../../../packages/provider-instagram/src/index.ts")).default; ok(typeof f.create === "function", "no create"); return `name=${f.name}`; });
-await probe("instagram:fake-session+connected (REST + MQTT/ws)", async () => {
+await probe("instagram:fake-session+connected", async () => {
   const f = (await import("../../../packages/provider-instagram/src/index.ts")).default; const h = await import("../../../packages/provider-instagram/src/helpers.ts");
   const s = await h.setup(f); try { await h.waitFor(s.connected, 8000, "connected"); const chats = await s.conn.chats(); return `connected, chats=${chats.length}`; } finally { await s.close(); }
 });

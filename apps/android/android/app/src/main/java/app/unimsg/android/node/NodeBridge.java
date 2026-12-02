@@ -1,6 +1,7 @@
 package app.unimsg.android.node;
 
 import app.unimsg.android.MainActivity;
+import app.unimsg.android.WebLoginActivity;
 import android.content.Context;
 import android.net.LocalSocket;
 import android.net.LocalSocketAddress;
@@ -178,6 +179,13 @@ public final class NodeBridge {
                     return true;
                 case "$takeShare": { // what another app shared into UniChat (node/ShareIn.java), handed over once
                     pushToUi("{\"id\":" + id + ",\"result\":" + ShareIn.take() + "}");
+                    return true;
+                }
+                case "$webLogin": { // {title,url,hosts,cookieUrl,cookies,needed}: sign in on a network's own page (user tap) -> {cookies,ua} | {canceled}
+                    final android.app.Activity act = MainActivity.onScreen();
+                    final JSONObject wp = p;
+                    if (act == null) { failToUi(id, "Open UniChat to sign in."); return true; }
+                    act.runOnUiThread(() -> { if (!WebLoginActivity.open(act, wp, r -> replyToUi(id, r))) failToUi(id, "A sign-in window is already open."); });
                     return true;
                 }
                 case "$notificationState":

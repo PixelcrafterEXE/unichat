@@ -218,16 +218,10 @@ importers:
       '@unimsg/core':
         specifier: workspace:*
         version: link:../core
-      ws:
-        specifier: 8.22.2
-        version: 8.22.2
     devDependencies:
       '@types/node':
         specifier: ^22.0.0
         version: 22.20.5
-      '@types/ws':
-        specifier: 8.18.2
-        version: 8.18.2
 
   packages/provider-matrix:
     dependencies:

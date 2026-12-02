@@ -163,10 +163,11 @@ export function LoginModal({ prompt, onCancel }: { prompt: LoginPrompt; onCancel
   // a required checkbox must be ticked, other required fields filled: the form is never submitted otherwise
   const missing = form?.fields.find((f) => f.required && (f.type === "checkbox" ? vals[f.name] !== "true" : !(vals[f.name] ?? "").trim()));
   return (
-    <Modal title={form ? (form.warning ? "Sign in" : form.title) : "Link device"} onClose={onCancel}>
+    <Modal title={prompt.kind === "web" ? prompt.title : form ? (form.warning ? "Sign in" : form.title) : "Link device"} onClose={onCancel}>
       {form?.warning && <LoginWarningBox w={form.warning} />}
       {form?.warning && <p className="hint loginlead">{form.title}</p>}
       {prompt.kind === "qr" && <><div className="qr"><Suspense fallback={<span className="spinner" aria-label="Loading QR code" />}><QRCodeSVG value={prompt.payload} size={220} marginSize={2} /></Suspense></div><p className="hint center">{prompt.hint ?? "Scan with the phone app"}</p><p className="hint center">Waiting for you to scan…</p></>}
+      {prompt.kind === "web" && <WebLogin prompt={prompt} />}
       {prompt.kind === "link" && <><p className="hint">{prompt.hint}</p><a href={prompt.payload} target="_blank" rel="noreferrer">{prompt.payload}</a></>}
       {prompt.kind === "form" && (
         <form onSubmit={async (e) => { e.preventDefault(); if (missing) { setLocalErr(missing.type === "checkbox" ? `Please tick “${missing.label}” to continue.` : `Please fill in “${missing.label}”.`); return; } setLocalErr(""); setBusy(true); try { await core.call("submitLogin", { accountId: prompt.accountId, promptId: prompt.promptId, values: vals }); } catch (err: any) { setLocalErr(String(err?.message ?? err)); } finally { setBusy(false); } }}>
@@ -183,6 +184,30 @@ export function LoginModal({ prompt, onCancel }: { prompt: LoginPrompt; onCancel
         </form>)}
     </Modal>
   );
+}
+
+/** Sign in on the network's own page: a window of the desktop app / phone; a browser tab cannot read another site's session, so there it can be pasted. */
+function WebLogin({ prompt }: { prompt: Extract<LoginPrompt, { kind: "web" }> }) {
+  const [ok, setOk] = useState(!prompt.consent), [busy, setBusy] = useState(false), [err, setErr] = useState(""), [pasted, setPasted] = useState("");
+  const w = window as any, shell = typeof w.unimsg?.webLogin === "function" ? "desktop" : w.UnimsgNative ? "android" : "";
+  const run = async (f: () => Promise<any>) => { setBusy(true); setErr(""); try { const r = await f(); if (r?.error) setErr(r.error); } catch (e: any) { setErr(String(e?.message ?? e).replace(/^Error invoking remote method '[^']*': (Error: )?/, "")); } finally { setBusy(false); } };
+  const submit = (cookies: string, ua: string) => core.call("submitLogin", { accountId: prompt.accountId, promptId: prompt.promptId, values: { cookies, ua, consent: "true" } });
+  const open = () => run(async () => {
+    if (shell === "desktop") return w.unimsg.webLogin({ accountId: prompt.accountId, promptId: prompt.promptId, consent: true });
+    const r = await core.call("$webLogin", { title: prompt.title, url: prompt.url, hosts: prompt.hosts, cookieUrl: prompt.cookieUrl, cookies: prompt.cookies, needed: prompt.needed });
+    if (r?.cookies) await submit(JSON.stringify(r.cookies), String(r.ua ?? "")); else return r; });
+  return (
+    <div data-weblogin>
+      {prompt.warning && <LoginWarningBox w={prompt.warning} />}
+      {(err || prompt.error) && <div className="error" role="alert">{err || prompt.error}</div>}
+      {prompt.consent && <label className="loginchk"><input type="checkbox" name="consent" checked={ok} onChange={(e) => setOk(e.target.checked)} /><span>{prompt.consent}</span></label>}
+      {shell ? <><button className="primary" data-act="weblogin" disabled={!ok || busy} onClick={() => void open()}>{busy ? "Waiting for the sign-in window…" : "Open the sign-in page"}</button>
+          <p className="hint">The page opens in a window of its own. Once you are signed in there, it closes by itself.</p></>
+        : <form onSubmit={(e) => { e.preventDefault(); if (ok && pasted.trim() && !busy) void run(() => submit(pasted.trim(), navigator.userAgent)); }}>
+            <p className="hint">A browser tab cannot take over another site's session. Add this account in the UniChat desktop or Android app instead, or paste the cookies of a signed-in session ({prompt.needed.join(", ")}).</p>
+            <label>Cookies<input name="cookies" type="password" autoComplete="off" spellCheck={false} value={pasted} onChange={(e) => setPasted(e.target.value)} placeholder="name=value; name=value" /></label>
+            <button className="primary" disabled={!ok || !pasted.trim() || busy}>{busy ? "Working…" : "Continue"}</button></form>}
+    </div>);
 }
 
 /** Prominent notice above a login form (consent / risk warnings). */

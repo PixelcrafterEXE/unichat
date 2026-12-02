@@ -125,6 +125,9 @@ export type LoginPrompt =
   // A human-check the provider needs solved while the account is already connected (e.g. Discord hCaptcha). The UI renders the widget and answers
   // submitLogin(promptId, {token}); an empty token = cancelled. The prompt is dropped by the hub after the answer or when `expiresAt` (epoch ms) passes.
   | { accountId: string; promptId: string; kind: "captcha"; service: "hcaptcha"; sitekey: string; rqdata?: string; title: string; hint?: string; link?: { href: string; label: string }; expiresAt?: number }
+  /** Sign in on the network's own web page: the desktop app / phone opens `url` in a window of its own (only `hosts` may load there as pages) and, once the cookies
+   *  `needed` exist for `cookieUrl`, answers submitLogin(promptId, {cookies: JSON of `cookies`, ua, consent}). A browser tab can only offer to paste them. */
+  | { accountId: string; promptId: string; kind: "web"; title: string; url: string; hosts: string[]; cookieUrl: string; cookies: string[]; needed: string[]; consent?: string; error?: string; warning?: LoginWarning }
   | { accountId: string; promptId: string; kind: "form"; title: string; fields: LoginField[]; error?: string; warning?: LoginWarning };
 export interface LoginField {
   name: string; label: string; type: "text" | "password" | "phone" | "code" | "checkbox" | "select" | "file"; placeholder?: string;

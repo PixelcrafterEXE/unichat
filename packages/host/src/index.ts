@@ -95,8 +95,7 @@ async function stage<T>(name: string, f: () => T | Promise<T>): Promise<T> { con
 export async function startBackend(dataDir: string, opts: BackendOptions = {}): Promise<Hub> {
   mkdirSync(dataDir, { recursive: true, mode: 0o700 }); // before the DB is opened
   const { key, source } = await stage("host.loadDataKey", () => loadDataKey(dataDir, opts));
-  // Instagram is switched off for now (its login is refused with "needs_upgrade", see issue #44); UNIMSG_ENABLE_INSTAGRAM=1 brings it back.
-  const providers = [signal, matrix, mattermost, ...(process.env.UNIMSG_ENABLE_INSTAGRAM === "1" ? [instagram] : []), discord, threema, threemaMd, teams, ...(await loadWhatsapp())];
+  const providers = [signal, matrix, mattermost, instagram, discord, threema, threemaMd, teams, ...(await loadWhatsapp())];
   let syncStore: SyncStore, syncKeyBad = false; // device sync hook: wraps the store
   const t0 = Date.now();
   const sqlite = new SqliteStore(join(dataDir, "unimsg.db"), key); plog("host.SqliteStore", { ms: Date.now() - t0 });
