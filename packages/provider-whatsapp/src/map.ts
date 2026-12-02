@@ -128,6 +128,7 @@ export function extract(c0: proto.IMessage | null | undefined): Extracted | unde
     if (mm.directPath) desc.directPath = mm.directPath;
     if (mm.url) desc.url = mm.url;
     if (mm.fileName) desc.name = mm.fileName;
+    if (mm.fileEncSha256?.length) desc.encSha = Buffer.from(mm.fileEncSha256).toString("base64");
     return { text: mm.caption ?? "", context: mm.contextInfo, attachment: { att, desc } };
   }
   const pc = c.pollCreationMessage ?? c.pollCreationMessageV2 ?? c.pollCreationMessageV3;
