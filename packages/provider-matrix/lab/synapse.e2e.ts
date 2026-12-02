@@ -603,8 +603,9 @@ test("reconnect after the homeserver restarts", async () => {
   const env = { ...process.env };
   const a0 = alice.mark();
   execFileSync(lab, ["restart"], { env, stdio: "pipe", timeout: 120000 });
-  // the SDK notices the dead long-poll / refused connections and reconnects by itself
-  await until(() => alice.of("account", (a) => a.state === "connected", a0).length > 0 && alice.state === "connected", "alice connected again", 90000);
+  // the SDK notices the dead long-poll / refused connections and reconnects by itself (a restart shorter than its first probe changes no state: the messages below prove that syncing goes on)
+  await sleep(1500); // ... once the refused connections were noticed
+  await until(() => [alice, bob].every((x) => x.state === "connected" && x.sdk.getSyncState() === "SYNCING"), "alice and bob sync again", 90000);
   const states = alice.of("account", () => true, a0).map((a) => a.state);
   assert.ok(!states.includes("needs-login"), "a restart is not a logout: " + states.join());
   const b0 = bob.mark(); const a1 = alice.mark();

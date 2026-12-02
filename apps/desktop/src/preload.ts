@@ -7,6 +7,8 @@ contextBridge.exposeInMainWorld("unimsg", {
   revealInFolder: (path: string) => ipcRenderer.invoke("dialog:reveal", path),
   // Open a file attachment with the system's default app (main fetches it and writes a temporary copy, see openfile.ts).
   openAttachment: (req: { chatId: string; messageId: string; attachmentId: string; name?: string }) => ipcRenderer.invoke("file:open", req),
+  // Sign in on a network's own page (main opens the window and hands the session to the backend, see weblogin.ts).
+  webLogin: (req: { accountId: string; promptId: string; consent: boolean }) => ipcRenderer.invoke("login:web", req),
   copyText: (text: string) => ipcRenderer.invoke("clipboard:write", text),
   // Desktop-only shell settings (close to tray, start at login); both calls answer with the full settings.
   getSettings: () => ipcRenderer.invoke("settings:get"),

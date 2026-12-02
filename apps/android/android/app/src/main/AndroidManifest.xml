@@ -42,6 +42,10 @@
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity>
 
+        <!-- Sign in on a network's own web page (Instagram). Kept over rotation: a reload would lose a half-typed sign-in. -->
+        <activity android:name=".WebLoginActivity" android:exported="false" android:theme="@style/AppTheme"
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|screenLayout|uiMode" android:windowSoftInputMode="adjustResize" />
+
         <!-- Keeps the process (and the embedded Node backend) alive while the UI is closed. -->
         <service
             android:name=".node.NodeService"

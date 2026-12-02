@@ -13,6 +13,8 @@ export interface AttDesc {
   url?: string;
   mime: string;
   name?: string;
+  /** SHA-256 of the encrypted file as the message states it (base64): is the downloaded file the one that was meant? */
+  encSha?: string;
 }
 export interface StoredPoll {
   /** poll message secret (base64), needed to decrypt/encrypt votes. */

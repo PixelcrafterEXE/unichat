@@ -289,4 +289,20 @@ export default [
     await t.ok("the QR login is shown", `!!document.querySelector('.qr') && /Link device/.test(document.querySelector('.modal h3').textContent)`);
     await t.shot("phone_add_account");
   }),
+
+  ...(["desktop", "android", "browser"] as const).map((where) => test(`sign in on the network's own page (${where}): consent first, then the window / pasting; a problem is shown`, async (t) => {
+    await t.open("");
+    await t.ev(`document.querySelector('.pill[title^="Add a community"]').click()`); await t.waitSel(".menuitem"); await t.ev(`[...document.querySelectorAll('.menuitem')].at(-1).click()`);
+    await t.waitSel(".modal .grid .card"); await t.ev(`[...document.querySelectorAll('.modal .grid .card')].find(c=>/Instagram/.test(c.textContent)).click()`);
+    await t.waitSel("[data-weblogin]");
+    await t.ok("the risk is named", `/restricted or banned/.test(document.querySelector('[data-weblogin] .loginwarn').textContent)`);
+    const btn = `document.querySelector('[data-weblogin] button.primary')`;
+    await t.ok("nothing without consent", `${btn}.disabled`);
+    await t.click("[data-weblogin] input[name=consent]");
+    if (where === "browser") { await t.ok("no window is offered, pasting is", `!document.querySelector('[data-act=weblogin]') && !!document.querySelector('[data-weblogin] input[name=cookies]') && ${btn}.disabled`); return; }
+    await t.shot("weblogin-" + where);
+    await t.ok("can be opened now", `!${btn}.disabled`); await t.ev(`${btn}.click()`);
+    await t.ok(where === "desktop" ? "the main process is asked for this prompt" : "the phone is asked with the address and hosts", where === "desktop" ? `window.__web?.promptId==='web' && window.__web.consent===true && !!window.__web.accountId` : `window.__webLoginReq?.url==='https://www.instagram.com/accounts/login/' && window.__webLoginReq.hosts.length===1`);
+    await t.ok("the problem is shown", `/not signed in|window is already open/.test(document.querySelector('[data-weblogin] .error')?.textContent ?? '')`);
+  }, { init: where === "desktop" ? `window.unimsg = { webLogin: async (r) => { window.__web = r; return { ok: false, error: 'not signed in' }; } };` : where === "android" ? `window.UnimsgNative = { call: () => {} }; window.__webLoginAnswer = { error: 'A sign-in window is already open.' };` : "" })),
 ];

@@ -39,3 +39,6 @@ button.secondary.danger { color: var(--danger); }
 }
 .vbtns.three { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); } .vbtns.three > button { padding-left: 8px; padding-right: 8px; line-height: 1.2; }
 @media (max-width: 720px) { .vbtns.three { display: flex; flex-direction: column-reverse; } }
+.vqr { display: flex; justify-content: center; margin: 10px 0; } .vqr svg { width: min(240px, 70vw); height: auto; border-radius: 8px; display: block; background: #fff; }
+.vdevices { margin-top: 10px; } .vdevices summary { cursor: pointer; min-height: 32px; display: flex; align-items: center; } .vdevices ul { list-style: none; margin: 4px 0 0; padding: 0; }
+.vdevices li { display: flex; align-items: center; gap: 10px; padding: 6px 0; min-height: 44px; } .vdev { flex: 1; min-width: 0; display: flex; flex-direction: column; overflow-wrap: anywhere; } .vdev small { color: var(--muted); }

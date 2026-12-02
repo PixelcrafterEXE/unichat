@@ -1,7 +1,7 @@
 // Event log for monitoring (issue monitoring, see scripts/monitor.mjs): what went wrong on this device, kept across restarts.
 //
 // <dataDir>/logs/events.jsonl, one JSON object per line: { t, kind, ...fields }. Kinds: account (state changes with the reason),
-// connector-error, call-failed (a UI / sync request that threw), job-failed, crash, renderer-gone, stall, memory-peak.
+// connector-error, call-failed (a UI / sync request that threw), job-failed, crash, renderer-gone, stall, memory-peak, media-decrypt-fail.
 // Never message content: callers pass ids, states and error texts only, and every string is cut to 300 characters.
 // A flood of the same entry (the same kind + signature) is written at most once a minute; the suppressed ones are counted in `repeat`.
 // 1 MB per file, one rotation (events.jsonl.1). Writing never throws: a log must not break the app.

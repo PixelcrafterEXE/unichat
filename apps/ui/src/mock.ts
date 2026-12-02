@@ -537,6 +537,7 @@ export function mockTransport() {
           if (c?.kind === "dm") return [{ id: c.id, name: c.name, handle: c.provider === "matrix" ? c.id.split(":").slice(1).join(":") : "+49 151 " + (1000 + (c.name.length * 137) % 9000), avatarUrl: undefined }];
           return membersOf(p.chatId); }
         // Android share sheet (issue #82): the fake backend only records what the UI handed over
+        case "$webLogin": (globalThis as any).__webLoginReq = p; return (globalThis as any).__webLoginAnswer ?? { canceled: true };
         case "$takeShare": { const r = (globalThis as any).__shareIn ?? null; (globalThis as any).__shareIn = undefined; return r; }
         case "$share": (globalThis as any).__lastShare = p; return { started: true };
         case "attachment": { if ((globalThis as any).__attachOffline) throw new Error("MSPhone is offline, so you can't do that now: this account is read-only until it is back."); const f = files.get(`${p.messageId}|${p.attachmentId}`) ?? (BIG ? BIG_FILE : undefined); if (!f) throw new Error("attachment expired"); return { dataBase64: f.b64, mime: f.mime, name: f.name }; }
@@ -633,7 +634,8 @@ export function mockTransport() {
           if (info.login === "qr") {
             later(() => emit("login", { accountId: id, promptId: "qr", kind: "qr", payload: `https://${p.provider}.link/demo-${Date.now()}`, hint: `Open ${info.displayName} on your phone → Linked devices → Link a device` }), 300);
             later(() => connect(id, p.provider, `${info.displayName} · +49 170 ${Math.floor(1000 + Math.random() * 8999)}`), 6000);
-          } else if (p.provider === "discord" || p.provider === "instagram") later(() => emit("login", { accountId: id, promptId: "form", kind: "form", title: "Paste your token. It is only used to talk to Discord and is stored on this computer.",
+          } else if (p.provider === "instagram") later(() => emit("login", { accountId: id, promptId: "web", kind: "web", title: "Sign in to Instagram", url: "https://www.instagram.com/accounts/login/", hosts: ["instagram.com"], cookieUrl: "https://www.instagram.com/", cookies: ["sessionid"], needed: ["sessionid"], consent: "I understand this is unofficial and may risk my account", warning: { severity: "danger", text: "Unofficial login. Your account could be restricted or banned." } }), 300);
+          else if (p.provider === "discord") later(() => emit("login", { accountId: id, promptId: "form", kind: "form", title: "Paste your token. It is only used to talk to Discord and is stored on this computer.",
             warning: { severity: "danger", text: "A user-account token breaks Discord's Terms of Service. The account can be suspended or terminated without warning. Use a throw-away account, or a bot token (allowed)." },
             fields: [{ name: "mode", label: "Mode (bot or user)", type: "text", placeholder: "bot" }, { name: "token", label: "Token", type: "password" },
               { name: "confirm", label: "I understand that user mode can get my account banned", type: "checkbox", required: true }] }), 300);

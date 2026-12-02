@@ -342,15 +342,25 @@ class MatrixConnector implements Connector {
     } catch { /* offline: local clock */ }
     const client = this.client = createClient({
       baseUrl: s.baseUrl, userId: s.userId, deviceId: s.deviceId, accessToken: s.accessToken,
-      store: new MemoryStore({ localStorage: undefined }), logger: SILENT,
+      store: new MemoryStore({ localStorage: undefined }), logger: SILENT, fetchFn: this.pollFetch,
       cryptoCallbacks: { getSecretStorageKey: async ({ keys }) => (this.ssKey ? [Object.keys(keys)[0], this.ssKey as Uint8Array<ArrayBuffer>] : null) },
     });
     this.attach(client);
     await client.initRustCrypto({ cryptoDatabasePrefix: prefix, storageKey: Buffer.from(s.cryptoKey, "base64") });
     persister.start();
     await persister.flush();
-    await client.startClient({ initialSyncLimit: 20, lazyLoadMembers: true, threadSupport: false, disablePresence: true });
+    await client.startClient({ initialSyncLimit: 20, lazyLoadMembers: true, threadSupport: false, disablePresence: true, pollTimeout: this.pollMs });
   }
+
+  private pollMs = 30_000; private pollGraceMs = 15_000;
+  /** A cut connection leaves the long poll hanging without an error, and the SDK waits 80 s beyond the poll time before it gives up (issue #114). End such a poll earlier; the SDK
+   *  then probes the server and reports Error or carries on. Polls with timeout=0 (initial sync, catching up, retries) may really be slow and keep the SDK's own limit. */
+  private pollFetch: typeof fetch = (url, init) => {
+    const u = new URL(String(url)), ms = u.pathname.endsWith("/sync") ? Number(u.searchParams.get("timeout")) : 0;
+    if (!ms) return fetch(url, init);
+    const limit = AbortSignal.timeout(ms + this.pollGraceMs);
+    return fetch(url, { ...init, signal: init?.signal ? AbortSignal.any([init.signal, limit]) : limit });
+  };
 
   private attach(c: MatrixClient) {
     let first = true;
@@ -364,7 +374,7 @@ class MatrixConnector implements Connector {
     c.on(ClientEvent.Sync, (st: SyncState, _prev: SyncState | null, data?: { error?: Error }) => {
       if (this.stopped || c !== this.client) return;
       switch (st) {
-        case SyncState.Prepared: case SyncState.Syncing: case SyncState.Catchup:
+        case SyncState.Prepared: case SyncState.Syncing:
           this.state("connected");
           if (first) {
             first = false; void this.ensureDeviceName(c); this.emit({ type: "spaces-changed", data: {} }); this.markDirty(); this.schedulePresence(3000); void this.persister?.flush();
@@ -372,11 +382,13 @@ class MatrixConnector implements Connector {
             if (rk) void this.restoreBackup(rk).then(() => this.markDirty(), (e) => this.emit({ type: "error", data: { id: this.accountId, code: "backup-restore-failed", message: e instanceof Error ? e.message : "Key backup restore failed" } }));
           }
           break;
-        case SyncState.Reconnecting: this.state("connecting"); break;
+        // Reconnecting: one poll failed and the SDK is checking whether the server answers at all (Error follows if not, or after 3 failed polls). Catchup: it answers again,
+        // but no sync succeeded yet. Neither changes the state, so a dropped poll does not make the UIs drop and reload their chats.
+        case SyncState.Reconnecting: case SyncState.Catchup: break;
         case SyncState.Error: {
           const e = data?.error;
           if (e instanceof MatrixError && (e.errcode === "M_UNKNOWN_TOKEN" || e.errcode === "M_USER_DEACTIVATED")) { this.invalidate(); break; }
-          this.state("disconnected"); // the SDK keeps retrying with backoff
+          this.state("disconnected", "Cannot reach the homeserver"); // the SDK keeps retrying with backoff
           if (e) this.err("sync", e);
           break;
         }
@@ -1102,10 +1114,11 @@ class MatrixConnector implements Connector {
   }
 
   // ---- verification (emoji comparison, set-up, recovery key): see verification.ts and the generic `verification` contract in @unimsg/core
-  verificationStart(target?: { userId?: string; chatId?: string }) { return this.verif.start(target); }
-  verificationAction(id: string, action: VerificationAction) { return this.verif.action(id, action); }
+  verificationStart(target?: { userId?: string; chatId?: string; deviceId?: string }) { return this.verif.start(target); }
+  verificationAction(id: string, action: VerificationAction, data?: string) { return this.verif.action(id, action, data); }
+  verificationDevices() { return this.verif.devices(); }
   verificationStatus(target?: { userId?: string; chatId?: string }) { return this.verif.status(target); }
-  verificationSetup(opts: { password?: string }) { return this.verif.setup(opts); }
+  verificationSetup(opts: { password?: string; continued?: boolean; cancel?: boolean }) { return this.verif.setup(opts); }
   verificationRecover(recoveryKey: string) { return this.verif.recover(recoveryKey); }
   /** A recovery key ("EsT..."), or a passphrase derived with the account's secret-storage key parameters. */
   private async secretKeyFrom(input: string): Promise<Uint8Array> {

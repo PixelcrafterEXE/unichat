@@ -1,5 +1,6 @@
 // WhatsApp provider via Baileys 6.x (WhatsApp-Web multi-device protocol). See README.md for design + limits.
 // Unofficial: accounts can be banned and the protocol can break. Never log message text, keys or phone numbers.
+import { fetchFile, rescue, type Fetcher } from "./mediacheck.js";
 import { mkdirSync, rmSync, appendFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { randomBytes } from "node:crypto";
@@ -1879,6 +1880,7 @@ class WhatsAppConnector implements Connector {
   reuploadTimeoutMs = 30_000;
   /** Test hook: the CDN download (Baileys' downloadContentFromMessage by default). */
   downloader: typeof downloadContentFromMessage = downloadContentFromMessage;
+  mediaFetcher: Fetcher = fetchFile;
 
   /** WhatsApp history import (core whatsappimport/): my own jids (phone number first) and the live LID -> phone-number map. Read-only. */
   importMaps() {
@@ -1905,6 +1907,12 @@ class WhatsAppConnector implements Connector {
     try { return await fetchIt(); } catch (e) {
       const why = classifyMediaError(e);
       dbg(`media-dl first: why=${why} status=${statusCodeOf(e) ?? (e as { response?: { status?: number } })?.response?.status ?? "-"} type=${d.type}`);
+      const checked = async (step: "first" | "reuploaded") => { // does the key fit the file at all (#35)? Then it decrypts here
+        const r = await rescue(d, this.mediaFetcher).catch(() => undefined);
+        try { (globalThis as any).__unimsgDiag?.log("media-decrypt-fail", { account: "whatsapp", step, type: d.type, group: isGroupJid(chatId), fromMe: s.m.fromMe, ageDays: Math.round((Date.now() - s.ts) / 86400_000), rescued: !!r?.data, files: JSON.stringify(r?.report.files ?? []), keyBytes: r?.report.keyBytes, sameAddress: r?.report.sameAddress }); } catch { /* diagnostics only */ }
+        return r?.data ? { data: r.data, mime: d.mime, ...(d.name ? { name: d.name } : {}) } : undefined;
+      };
+      if (why === "bad-media") { const x = await checked("first"); if (x) return x; }
       if (why !== "expired" && why !== "bad-media") throw reasoned(why, mediaErrText(why, e)); // a corrupt/undecryptable CDN copy: the phone may still hold the file
       // CDN copy is gone: ask the phone to upload it again (needs the phone online), then retry once with the fresh path
       const sock = this.sock;
@@ -1916,7 +1924,7 @@ class WhatsAppConnector implements Connector {
         throw reasoned("expired", `media expired on WhatsApp's servers and the phone could not provide it again (${classifyReupload(e2)})`);
       }
       dbg("media-dl reupload ok, retrying");
-      try { return await fetchIt(); } catch (e3) { const w = classifyMediaError(e3); dbg(`media-dl retry: why=${w}`); if (w === "bad-media") throw reasoned("expired", "WhatsApp no longer serves a usable copy of this file (older media is dropped from its servers) and the phone could not provide it again"); throw reasoned(w, mediaErrText(w, e3)); }
+      try { return await fetchIt(); } catch (e3) { const w = classifyMediaError(e3); dbg(`media-dl retry: why=${w}`); if (w === "bad-media") { const x = await checked("reuploaded"); if (x) return x; } if (w === "bad-media") throw reasoned("expired", "WhatsApp no longer serves a usable copy of this file (older media is dropped from its servers) and the phone could not provide it again"); throw reasoned(w, mediaErrText(w, e3)); }
     }
   }
 

@@ -2,12 +2,14 @@
 // the UI talks to it via IPC. No server, no port.
 import { execFileSync } from "node:child_process";
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, Notification, safeStorage, session, shell, Tray } from "electron";
+import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { startBackend, DataKeyMismatchError, type KeyWrap } from "@unimsg/host";
 import { applyAutostart, HIDDEN_FLAG, type AutostartEnv } from "./autostart.js";
 import { createDialogs } from "./dialogs.js";
 import { createFileOpener } from "./openfile.js";
+import { createWebLogin, plainUa, type WebPrompt } from "./weblogin.js";
 import { createSettingsStore, type SettingsStore } from "./settings.js";
 import { startFileLog } from "./log.js";
 import { appVersion, desktopAsset, readPackageType, replaceAppImage } from "./updater.js";
@@ -214,6 +216,18 @@ app.whenReady().then(async () => {
   const files = createFileOpener({ tmp: () => app.getPath("temp"), load: (r) => hub.call("attachment", r) as Promise<{ dataBase64: string; mime: string; name?: string }>, openPath: (p) => shell.openPath(p) });
   files.sweep(); app.on("will-quit", () => files.cleanup());
   ipcMain.handle("file:open", async (e, req: unknown) => { if (!fromApp(e)) throw new Error("denied"); return files.open(req); });
+  const webLogin = createWebLogin({
+    prompts: async () => (await hub.call("pendingLogins")) as WebPrompt[], submit: (accountId, promptId, values) => hub.call("submitLogin", { accountId, promptId, values }),
+    open: (p, allowed) => {
+      const ses = session.fromPartition("weblogin-" + randomUUID()); // in memory only: nothing of the sign-in stays here
+      const ua = plainUa(ses.getUserAgent()); ses.setUserAgent(ua); ses.setPermissionRequestHandler((_w, _perm, cb) => cb(false));
+      const lw = new BrowserWindow({ parent: win, width: 980, height: 820, title: p.title, autoHideMenuBar: true, webPreferences: { session: ses, sandbox: true, contextIsolation: true, nodeIntegration: false } });
+      lw.on("page-title-updated", (e) => e.preventDefault());
+      lw.webContents.setWindowOpenHandler(({ url }) => { if (allowed(url)) void lw.loadURL(url).catch(() => {}); return { action: "deny" }; });
+      for (const ev of ["will-navigate", "will-redirect"] as const) lw.webContents.on(ev as "will-navigate", (e, url) => { if (!allowed(url)) e.preventDefault(); });
+      return { ua, load: (u) => lw.loadURL(u), cookies: (u) => ses.cookies.get({ url: u }), closed: () => lw.isDestroyed(), onClosed: (f) => { lw.on("closed", f); }, close: async () => { if (!lw.isDestroyed()) lw.destroy(); await ses.clearStorageData(); } };
+    } });
+  ipcMain.handle("login:web", async (e, req: unknown) => { if (!fromApp(e)) throw new Error("denied"); return webLogin(req); });
   ipcMain.handle("dialog:reveal", (e, path: unknown) => { if (!fromApp(e)) throw new Error("denied"); return dialogs.revealInFolder(path); });
   // copying (#104): the page itself may not write the clipboard (only notifications and media are allowed), so the main process does it -- text only, bounded
   ipcMain.handle("clipboard:write", (e, text: unknown) => { if (!fromApp(e)) throw new Error("denied"); if (typeof text !== "string" || text.length > 1_000_000) throw new Error("nothing to copy"); clipboard.writeText(text); });

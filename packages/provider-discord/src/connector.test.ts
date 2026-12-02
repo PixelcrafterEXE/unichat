@@ -380,7 +380,8 @@ test("gateway: heartbeat with ack, RESUME after a drop, fresh IDENTIFY + histori
     F.dropGateway(); // server closes with a resumable code
     await waitFor(() => F.resumes.length === 1, 8000, "resume"); await waitFor(() => F.sessions.size === 1);
     assert.equal(F.identifies.length, 1, "RESUME instead of a new IDENTIFY");
-    assert.ok(s.ev.some((e) => e.type === "account" && e.data.state === "disconnected")); assert.equal(s.ev.filter((e) => e.type === "account").at(-1)!.data.state, "connected");
+    assert.ok(s.ev.some((e) => e.type === "account" && e.data.state === "disconnected"));
+    await waitFor(() => s.ev.filter((e) => e.type === "account").at(-1)!.data.state === "connected"); // the server has seen the RESUME; its answer may still be on the way
     // session lost + messages missed while away
     F.canResume = false;
     F.killGatewayHard(); await waitFor(() => F.sessions.size === 0);

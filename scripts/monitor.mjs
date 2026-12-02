@@ -57,14 +57,14 @@ export function scrub(s) {
     .replace(/\b(Make sure|Open) .{0,20}?(\bMSPhone\b)/g, "$1 <device>");
 }
 /** What makes entries "the same problem" (digits and ids folded away). */
-const sigOf = (e) => [e.kind, provider(e.account), e.method ?? "", e.job ?? "", e.state ?? "", e.failure ? `${e.failure} own=${!!e.fromMe} ${e.jid ?? ""}` : "", scrub(e.error ?? e.detail ?? e.what ?? "").replace(/\d+/g, "#").slice(0, 160)].join(" | ");
+const sigOf = (e) => [e.kind, provider(e.account), e.kind === "media-decrypt-fail" ? `${e.type} group=${!!e.group} ${e.step} rescued=${!!e.rescued}` : "", e.method ?? "", e.job ?? "", e.state ?? "", e.failure ? `${e.failure} own=${!!e.fromMe} ${e.jid ?? ""}` : "", scrub(e.error ?? e.detail ?? e.what ?? "").replace(/\d+/g, "#").slice(0, 160)].join(" | ");
 
 // ---------------------------------------------------------------- what counts as a problem
 const BENIGN = [/is offline, so you can't do that now/, /The other device is busy/, /^Not connected to .* yet\./];
 function isProblem(e) {
   switch (e.kind) {
     case "account": return ["disconnected", "needs-login", "error"].includes(e.state) && !!e.detail && !/^(signed out|offline)$/i.test(e.detail);
-    case "connector-error": case "job-failed": case "crash": case "renderer-gone": case "decrypt-fail": return true;
+    case "connector-error": case "job-failed": case "crash": case "renderer-gone": case "decrypt-fail": case "media-decrypt-fail": return true;
     case "call-failed": return !BENIGN.some((r) => r.test(e.error ?? ""));
     case "stall": return (e.lagMs ?? 0) >= 10_000;
     default: return false;
@@ -91,7 +91,7 @@ for (const src of sources) {
 
 const titleOf = (g) => {
   const e = g.sample, net = provider(e.account);
-  const what = { "account": `${net} account went ${e.state}`, "connector-error": `${net}: connector error`, "call-failed": `${e.method ?? "request"} fails${net ? ` (${net})` : ""}`, "job-failed": `${e.job ?? "job"} job failed`, "crash": `backend crash (${e.what ?? "error"})`, "renderer-gone": "Android: WebView renderer lost", "stall": "backend froze for 10 s or more", "decrypt-fail": `${net}: messages fail to decrypt (${e.failure}, ${e.fromMe ? "own" : "incoming"}, ${e.jid})` }[g.kind] ?? g.kind;
+  const what = { "account": `${net} account went ${e.state}`, "connector-error": `${net}: connector error`, "call-failed": `${e.method ?? "request"} fails${net ? ` (${net})` : ""}`, "job-failed": `${e.job ?? "job"} job failed`, "crash": `backend crash (${e.what ?? "error"})`, "renderer-gone": "Android: WebView renderer lost", "stall": "backend froze for 10 s or more", "media-decrypt-fail": `${net}: ${e.group ? "group" : "direct"} ${e.type} file does not decrypt (${e.step}${e.rescued ? ", rescued" : ""})`, "decrypt-fail": `${net}: messages fail to decrypt (${e.failure}, ${e.fromMe ? "own" : "incoming"}, ${e.jid})` }[g.kind] ?? g.kind;
   const why = scrub(e.error ?? e.detail ?? "").split(" | ")[0].slice(0, 80);
   return `[monitor] ${what}${why ? `: ${why}` : ""}`;
 };

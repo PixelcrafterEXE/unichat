@@ -113,6 +113,9 @@ importers:
       lucide-react:
         specifier: ^0.469.0
         version: 0.469.0(react@18.3.1)
+      qrcode-generator:
+        specifier: 1.4.4
+        version: 1.4.4
       qrcode.react:
         specifier: ^4.1.0
         version: 4.2.0(react@18.3.1)
@@ -215,16 +218,10 @@ importers:
       '@unimsg/core':
         specifier: workspace:*
         version: link:../core
-      ws:
-        specifier: 8.22.2
-        version: 8.22.2
     devDependencies:
       '@types/node':
         specifier: ^22.0.0
         version: 22.20.5
-      '@types/ws':
-        specifier: 8.18.2
-        version: 8.18.2
 
   packages/provider-matrix:
     dependencies:
@@ -2788,6 +2785,9 @@ packages:
   qified@0.10.1:
     resolution: {integrity: sha512-+Owyggi9IxT1ePKGafcI87ubSmxol6smwJ+RAHDQlx9+9cPwFWDiKFFCPuWhr9ignlGpZ9vDQLw67N4dcTVFEA==}
     engines: {node: '>=20'}
+
+  qrcode-generator@1.4.4:
+    resolution: {integrity: sha512-HM7yY8O2ilqhmULxGMpcHSF1EhJJ9yBj8gvDEuZ6M+KGJ0YY2hKpnXvRD+hZPLrDVck3ExIGhmPtSdcjC+guuw==}
 
   qrcode.react@4.2.0:
     resolution: {integrity: sha512-QpgqWi8rD9DsS9EP3z7BT+5lY5SFhsqGjpgW5DY/i3mK4M9DTBNz3ErMi8BWYEfI3L0d8GIbGmcdFAS1uIRGjA==}
@@ -6123,6 +6123,8 @@ snapshots:
   qified@0.10.1:
     dependencies:
       hookified: 2.2.0
+
+  qrcode-generator@1.4.4: {}
 
   qrcode.react@4.2.0(react@18.3.1):
     dependencies:

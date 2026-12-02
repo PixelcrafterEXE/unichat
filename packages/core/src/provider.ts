@@ -125,6 +125,9 @@ export type LoginPrompt =
   // A human-check the provider needs solved while the account is already connected (e.g. Discord hCaptcha). The UI renders the widget and answers
   // submitLogin(promptId, {token}); an empty token = cancelled. The prompt is dropped by the hub after the answer or when `expiresAt` (epoch ms) passes.
   | { accountId: string; promptId: string; kind: "captcha"; service: "hcaptcha"; sitekey: string; rqdata?: string; title: string; hint?: string; link?: { href: string; label: string }; expiresAt?: number }
+  /** Sign in on the network's own web page: the desktop app / phone opens `url` in a window of its own (only `hosts` may load there as pages) and, once the cookies
+   *  `needed` exist for `cookieUrl`, answers submitLogin(promptId, {cookies: JSON of `cookies`, ua, consent}). A browser tab can only offer to paste them. */
+  | { accountId: string; promptId: string; kind: "web"; title: string; url: string; hosts: string[]; cookieUrl: string; cookies: string[]; needed: string[]; consent?: string; error?: string; warning?: LoginWarning }
   | { accountId: string; promptId: string; kind: "form"; title: string; fields: LoginField[]; error?: string; warning?: LoginWarning };
 export interface LoginField {
   name: string; label: string; type: "text" | "password" | "phone" | "code" | "checkbox" | "select" | "file"; placeholder?: string;
@@ -145,11 +148,13 @@ export interface LoginWarning { text: string; severity: "info" | "warning" | "da
  * and answers verificationAction(id, ...) calls. Phases:
  *   incoming    somebody asked me to verify (accept / decline)
  *   waiting     request sent / accepted, waiting for the other side (before the emojis exist)
+ *   choose      both sides are ready: show / scan a QR code or compare emojis (only when the other side can do QR codes)
+ *   scanned     the other side scanned my QR code: confirm that it shows success (confirm / mismatch)
  *   sas         the emojis are ready: compare with the other side (confirm / mismatch)
  *   confirming  I confirmed, waiting for the other side to confirm too
  *   done        verified            cancelled   ended without success (`reason` in plain English)
  */
-export type VerificationPhaseName = "incoming" | "waiting" | "sas" | "confirming" | "done" | "cancelled";
+export type VerificationPhaseName = "incoming" | "waiting" | "choose" | "scanned" | "sas" | "confirming" | "done" | "cancelled";
 export interface VerificationState {
   accountId: string; id: string; phase: VerificationPhaseName;
   /** I did not start it. */
@@ -158,10 +163,14 @@ export interface VerificationState {
   other: { kind: "device" | "user"; name: string; userId?: string; deviceId?: string };
   /** The 7 emojis as [emoji, name] (phase sas / confirming). */
   emoji?: [string, string][];
+  /** Phase choose: my QR code (base64 of the bytes), and whether the other side shows one that can be scanned. */
+  qr?: string; canScan?: boolean;
   /** Why it ended (phase cancelled), plain English. */
   reason?: string;
 }
-export type VerificationAction = "accept" | "decline" | "confirm" | "mismatch" | "cancel";
+export type VerificationAction = "accept" | "decline" | "confirm" | "mismatch" | "cancel" | "emoji" /* choose: compare emojis */ | "scan" /* choose: `data` = base64 of the scanned QR code */;
+/** One of my own devices (sessions) on this account. */
+export interface VerificationDevice { id: string; name: string; current: boolean; verified: boolean; /** it can do encryption, so it can be verified */ encrypted: boolean; lastSeen?: string }
 /** Verification state of an identity plus what this account has set up. */
 export interface VerificationStatus {
   /** The device (no `userId`) or the person (`userId`) is verified / not / cannot be told. */
@@ -358,13 +367,16 @@ export interface Connector {
   importMaps?(): { own: string[]; lidToPn?(lid: string): string | undefined } | undefined;
   // ----- interactive verification (capabilities.verification) -----
   /** Ask to verify this device (no target: another device of mine) or a person (`userId`, with `chatId` = the native 1:1 chat they are in; `chatId` alone = the other person of that 1:1 chat). Resolves once the request is sent; progress arrives as `verification` events. */
-  verificationStart?(target?: { userId?: string; chatId?: string }): Promise<{ id: string }>;
+  verificationStart?(target?: { userId?: string; chatId?: string; /** one device of mine */ deviceId?: string }): Promise<{ id: string }>;
   /** accept/decline an incoming request; confirm/mismatch the emojis; cancel at any time. */
-  verificationAction?(id: string, action: VerificationAction): Promise<void>;
+  verificationAction?(id: string, action: VerificationAction, data?: string): Promise<void>;
+  /** My own devices on this account, this one first. */
+  verificationDevices?(): Promise<VerificationDevice[]>;
   /** Is this device verified (no target) or the person (`userId`, or the other person of the 1:1 `chatId`), and what is set up on the account. */
   verificationStatus?(target?: { userId?: string; chatId?: string }): Promise<VerificationStatus>;
   /** Set up cross-signing + key backup for an account that has none. The password (if the server asks for it) is used once and never stored or logged. Resolves with the recovery key, which is shown once and never stored. */
-  verificationSetup?(opts: { password?: string }): Promise<{ recoveryKey?: string }>;
+  /** `approvalUrl`: the server wants the step approved in the browser (single sign-on); after that call again with `continued` (`notYet`: it was not approved), or with `cancel`. */
+  verificationSetup?(opts: { password?: string; continued?: boolean; cancel?: boolean }): Promise<{ recoveryKey?: string; approvalUrl?: string; notYet?: boolean }>;
   /** Verify this device without another device: unlock secret storage with the recovery key (or passphrase). */
   verificationRecover?(recoveryKey: string): Promise<void>;
   /** Block/unblock the person behind a 1:1 chat; emit chats-changed afterwards. */

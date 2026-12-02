@@ -161,6 +161,20 @@ test("media: expired (404) -> updateMediaMessage re-upload -> retry with the new
   } finally { done(); }
 });
 
+test("media that does not decrypt (#35): the file itself is checked; a key that fits rescues it without a re-upload, otherwise the phone is asked and the log says what did not fit", async () => {
+  const { createCipheriv, createHmac, hkdfSync } = await import("node:crypto"), log: any[] = [], g = globalThis as any, old = g.__unimsgDiag; g.__unimsgDiag = { log: (k: string, f: any) => log.push([k, f]) };
+  const seal = (key: Buffer, kind: string) => { const k = Buffer.from(hkdfSync("sha256", key, Buffer.alloc(32), `WhatsApp ${kind} Keys`, 112)), x = createCipheriv("aes-256-cbc", k.subarray(16, 48), k.subarray(0, 16)), enc = Buffer.concat([x.update("REAL PICTURE"), x.final()]); return new Uint8Array(Buffer.concat([enc, createHmac("sha256", k.subarray(48, 80)).update(k.subarray(0, 16)).update(enc).digest().subarray(0, 10)])); };
+  const bad = () => new Error("error:1C800064:Provider routines::bad decrypt");
+  try {
+    const a = mediaSetup({ first: bad(), second: bad() }), key = Buffer.from(a.p.store.find(DM, "IMG").att.a0.mediaKey, "base64");
+    a.p.mediaFetcher = async () => ({ status: 200, data: seal(key, "Video") });
+    assert.equal(Buffer.from((await a.c.downloadAttachment!(DM, "IMG", "a0")).data).toString(), "REAL PICTURE"); assert.equal(a.reup.length, 0); assert.equal(log[0][0], "media-decrypt-fail"); assert.equal(log[0][1].rescued, true); a.done();
+    const b = mediaSetup({ first: bad(), second: bad() }); b.p.mediaFetcher = async () => ({ status: 200, data: seal(randomBytes(32), "Image") });
+    await assert.rejects(b.c.downloadAttachment!(DM, "IMG", "a0"), (e: any) => e.reason === "expired"); assert.equal(b.reup.length, 1);
+    assert.deepEqual(log.slice(1).map((x) => [x[1].step, x[1].rescued, x[1].group]), [["first", false, false], ["reuploaded", false, false]]); assert.ok(!JSON.stringify(log).includes("/old/path") && !JSON.stringify(log).includes("mmg.")); b.done();
+  } finally { g.__unimsgDiag = old; }
+});
+
 test("media: failure reasons (expired + phone offline, disk full, no media key, network) are machine-readable", async () => {
   const { c, p, done } = mediaSetup({ first: http(410), second: http(410) });
   try {

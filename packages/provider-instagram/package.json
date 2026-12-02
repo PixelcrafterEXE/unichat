@@ -6,12 +6,10 @@
     ".": "./src/index.ts"
   },
   "dependencies": {
-    "@unimsg/core": "workspace:*",
-    "ws": "8.22.2"
+    "@unimsg/core": "workspace:*"
   },
   "devDependencies": {
-    "@types/node": "^22.0.0",
-    "@types/ws": "8.18.2"
+    "@types/node": "^22.0.0"
   },
   "engines": {
     "node": ">=22"
