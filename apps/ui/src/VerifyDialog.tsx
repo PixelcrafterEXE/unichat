@@ -5,11 +5,12 @@
 //   verifyUi.verify / setup / recover   open the dialogs from anywhere
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AlertTriangle, Copy, Info, KeyRound, Laptop, Loader2, Shield, ShieldAlert, ShieldCheck, ShieldQuestion, UserCheck } from "lucide-react";
-import type { VerificationAction, VerificationState, VerificationStatus } from "../../../packages/core/src/provider";
-import { copyText, core } from "./util";
+import type { VerificationAction, VerificationDevice, VerificationState, VerificationStatus } from "../../../packages/core/src/provider";
+import { copyText, core, fmtDateTime } from "./util";
+import { QrScanner } from "./QrScanner";
 import "./verify.css";
 
-type Target = { userId?: string; chatId?: string; name?: string };
+type Target = { userId?: string; chatId?: string; deviceId?: string; name?: string };
 type Flow = { kind: "verify"; accountId: string; target?: Target; id?: string; error?: string } | { kind: "setup"; accountId: string } | { kind: "recover"; accountId: string };
 const bus = new EventTarget();
 const fire = (name: string, detail?: unknown) => bus.dispatchEvent(new CustomEvent(name, { detail }));
@@ -56,7 +57,7 @@ export function VerifyHost() {
       const f = (e as CustomEvent).detail as Flow; setFlow(f);
       if (f.kind !== "verify") return;
       const mine = token.current = {}; abandoned.current = false;
-      core.call("verificationStart", { accountId: f.accountId, ...(f.target?.userId ? { userId: f.target.userId } : {}), ...(f.target?.chatId ? { chatId: f.target.chatId } : {}) }).then(
+      core.call("verificationStart", { accountId: f.accountId, ...(f.target?.userId ? { userId: f.target.userId } : {}), ...(f.target?.chatId ? { chatId: f.target.chatId } : {}), ...(f.target?.deviceId ? { deviceId: f.target.deviceId } : {}) }).then(
         (r: { id: string }) => { if (token.current === mine) setFlow({ ...f, id: r.id }); else { setDismissed((x) => new Set(x).add(r.id)); void core.call("verificationAction", { accountId: f.accountId, id: r.id, action: "cancel" }).catch(() => {}); abandoned.current = false; } },
         (e: any) => { if (token.current === mine) setFlow({ ...f, error: msg(e) }); abandoned.current = false; });
     };
@@ -71,8 +72,8 @@ export function VerifyHost() {
   const shown = own && !dismissed.has(own.id) ? own : auto;
   if (shown) seen.current.add(shown.id);
 
-  const act = async (st: VerificationState, action: VerificationAction) => {
-    try { await core.call("verificationAction", { accountId: st.accountId, id: st.id, action }); } catch (e) { setToastErr(msg(e)); }
+  const act = async (st: VerificationState, action: VerificationAction, data?: string) => {
+    try { await core.call("verificationAction", { accountId: st.accountId, id: st.id, action, ...(data !== undefined ? { data } : {}) }); } catch (e) { setToastErr(msg(e)); }
   };
   const close = (st: VerificationState) => {
     if (st.phase !== "done" && st.phase !== "cancelled") void act(st, "cancel");
@@ -87,7 +88,7 @@ export function VerifyHost() {
     {incoming && !shown && <IncomingDialog st={incoming} onAccept={() => accept(incoming)} onDecline={() => { dismiss(incoming.id); void act(incoming, "decline"); }} />}
     {toastErr && <div className="toast vtoasterr" role="alert"><span>{toastErr}</span><button className="secondary" onClick={() => setToastErr("")}>OK</button></div>}
     {flow?.kind === "verify" && !shown && (!flow.id || flow.error) && <StartDialog flow={flow} onClose={() => { if (!flow.error) abandoned.current = true; token.current = undefined; setFlow(undefined); }} />}
-    {shown && <SasDialog st={shown} onAction={(a) => act(shown, a)} onClose={() => close(shown)} />}
+    {shown && <SasDialog st={shown} onAction={(a, d) => act(shown, a, d)} onClose={() => close(shown)} />}
     {flow?.kind === "setup" && <SetupDialog accountId={flow.accountId} onClose={() => setFlow(undefined)} />}
     {flow?.kind === "recover" && <RecoverDialog accountId={flow.accountId} onClose={() => setFlow(undefined)} />}
   </>;
@@ -114,7 +115,7 @@ function IncomingDialog({ st, onAccept, onDecline }: { st: VerificationState; on
 function StartDialog({ flow, onClose }: { flow: Extract<Flow, { kind: "verify" }>; onClose: () => void }) {
   const t = flow.target; const user = !!(t?.userId || t?.chatId);
   return (
-    <Dialog title={user ? `Verify ${t?.name ?? "this person"}` : "Verify this device"} onClose={onClose} label="verify-start">
+    <Dialog title={user ? `Verify ${t?.name ?? "this person"}` : t?.deviceId ? `Verify ${t.name ?? "your device"}` : "Verify this device"} onClose={onClose} label="verify-start">
       {flow.error
         ? <><div className="vhero bad"><ShieldAlert size={56} aria-hidden /></div><p className="vreason" role="alert">{flow.error}</p><div className="vbtns"><button className="primary" data-act="close" onClick={onClose}>Close</button></div></>
         : <><WaitingBody user={user} name={t?.name} /><div className="vbtns"><button className="secondary" data-act="cancel" onClick={onClose}>Cancel</button></div></>}
@@ -145,15 +146,21 @@ function Dialog({ title, children, onClose, label, closable = true, cls = "" }: 
   );
 }
 
-function SasDialog({ st, onAction, onClose }: { st: VerificationState; onAction: (a: VerificationAction) => void; onClose: () => void }) {
+function SasDialog({ st, onAction, onClose }: { st: VerificationState; onAction: (a: VerificationAction, data?: string) => void; onClose: () => void }) {
   const [busy, setBusy] = useState(false);
   useEffect(() => setBusy(false), [st.phase]);
   const name = st.other.name; const user = st.other.kind === "user";
-  const title = st.phase === "done" ? "Verified" : st.phase === "cancelled" ? "Verification stopped" : st.phase === "waiting" && !user && !st.incoming ? "Verify this device" : `Verify ${name}`;
+  const title = st.phase === "done" ? "Verified" : st.phase === "cancelled" ? "Verification stopped" : st.phase === "waiting" && !user && !st.incoming && !st.other.deviceId ? "Verify this device" : `Verify ${name}`;
   const grid = st.emoji && (st.phase === "sas" || st.phase === "confirming");
   return (
     <Dialog title={title} onClose={onClose} label={st.phase}>
       {st.phase === "waiting" && <><WaitingBody user={user} name={name} incoming={st.incoming} /><div className="vbtns"><button className="secondary" data-act="cancel" onClick={onClose}>Cancel</button></div></>}
+      {st.phase === "choose" && <ChooseBody st={st} onAction={onAction} onClose={onClose} />}
+      {st.phase === "scanned" && <><p className="vtext">{user ? name : "Your other device"} scanned your code. Does {user ? "their app" : "it"} now show that the verification <b>succeeded</b>?</p>
+        <div className="vbtns"><button className="secondary danger" data-act="nomatch" disabled={busy} onClick={() => { setBusy(true); onAction("mismatch"); }}>No</button>
+          <button className="primary" data-act="match" disabled={busy} onClick={() => { setBusy(true); onAction("confirm"); }}>Yes</button></div></>}
+      {st.phase === "confirming" && !grid && <><div className="vwait" role="status"><Loader2 size={18} className="spin" aria-hidden /> Waiting for {name} to confirm…</div>
+        <div className="vbtns"><button className="secondary" data-act="cancel" onClick={onClose}>Cancel</button></div></>}
       {grid && <>
         <p className="vtext">Check that {user ? name : "the other device"} shows the <b>same emojis in the same order</b>.</p>
         <ul className={"vemojis" + (st.phase === "confirming" ? " dim" : "")} aria-label="Emojis to compare">
@@ -179,13 +186,31 @@ function SasDialog({ st, onAction, onClose }: { st: VerificationState; onAction:
   );
 }
 
+/** Both sides are ready and can do QR codes: show mine, scan theirs, or compare emojis. */
+function ChooseBody({ st, onAction, onClose }: { st: VerificationState; onAction: (a: VerificationAction, data?: string) => void; onClose: () => void }) {
+  const [scan, setScan] = useState(false); const [qr, setQr] = useState<{ size: number; path: string }>(); const other = st.other.kind === "user" ? st.other.name : "your other device";
+  useEffect(() => { let off = false; setQr(undefined); if (st.qr) import("./qrBytes").then((m) => { if (!off) setQr(m.qrPath(Uint8Array.from(atob(st.qr!), (c) => c.charCodeAt(0)))); }).catch(() => {}); return () => { off = true; }; }, [st.qr]);
+  if (scan) return <QrScanner onClose={() => setScan(false)} hint={`Point the camera at the code on ${other}.`} fallback="Couldn't use the camera. Compare emojis instead."
+    onCode={(r) => { if (String.fromCharCode(...r.bytes.slice(0, 6)) !== "MATRIX") return false; setScan(false); onAction("scan", btoa(String.fromCharCode(...r.bytes))); return true; }} />;
+  return <>
+    {st.qr ? <><p className="vtext">Scan this code with {other}{st.canScan ? ", or scan the code it shows" : ""}.</p>
+      <div className="vqr" data-verify-qr>{qr && <svg viewBox={`-4 -4 ${qr.size + 8} ${qr.size + 8}`} role="img" aria-label="Verification code" shapeRendering="crispEdges"><rect x="-4" y="-4" width={qr.size + 8} height={qr.size + 8} fill="#fff" /><path d={qr.path} fill="#000" /></svg>}</div></>
+      : <p className="vtext">Scan the code that {other} shows, or compare emojis.</p>}
+    <div className="vbtns three"><button className="secondary" data-act="cancel" onClick={onClose}>Cancel</button>
+      <button className="secondary" data-act="emoji" onClick={() => onAction("emoji")}>Compare emojis</button>
+      {st.canScan && <button className="primary" data-act="scan" onClick={() => setScan(true)}>Scan code</button>}</div>
+  </>;
+}
+
 // ---------------------------------------------------------------------------------------------- set up + recovery key
 function SetupDialog({ accountId, onClose }: { accountId: string; onClose: () => void }) {
   const [pw, setPw] = useState(""); const [busy, setBusy] = useState(false); const [err, setErr] = useState(""); const [key, setKey] = useState<string>();
   const [copied, setCopied] = useState(false); const [saved, setSaved] = useState(false);
-  const go = async () => {
+  const [approve, setApprove] = useState<{ url: string; notYet?: boolean }>();
+  const go = async (more: object = { password: pw }) => {
     setBusy(true); setErr("");
-    try { const r = await core.call("verificationSetup", { accountId, password: pw }); setPw(""); setKey(r?.recoveryKey ?? ""); fire("changed"); } // the password is dropped at once
+    try { const r = await core.call("verificationSetup", { accountId, ...more }); setPw(""); // the password is dropped at once
+      if (r?.approvalUrl) return setApprove({ url: r.approvalUrl, notYet: r.notYet }); setKey(r?.recoveryKey ?? ""); fire("changed"); }
     catch (e) { setErr(msg(e)); } finally { setBusy(false); }
   };
   const copy = async () => { try { await copyText(key ?? ""); setCopied(true); } catch { setErr("Could not copy. Select the key and copy it by hand."); } };
@@ -202,14 +227,24 @@ function SetupDialog({ accountId, onClose }: { accountId: string; onClose: () =>
       <div className="vbtns"><button className="primary" data-act="done" disabled={!!key && !saved} onClick={onClose}>Done</button></div>
     </Dialog>
   );
+  const stop = () => { core.call("verificationSetup", { accountId, cancel: true }).catch(() => {}); onClose(); };
+  if (approve) return (
+    <Dialog title="Approve in your browser" onClose={stop} label="setup-approve">
+      <p className="vtext">Your account signs in through a web page, so the server wants you to allow the new keys there. Open the page, approve, then come back here and continue.</p>
+      <p className="vtext"><a href={approve.url} target="_blank" rel="noreferrer noopener" data-approve-link>Open the page</a></p>
+      {approve.notYet && !err && <p className="hint err" role="alert">The server does not have your approval yet. Finish the steps on the page, then continue.</p>}
+      {err && <p className="hint err" role="alert">{err}</p>}
+      <div className="vbtns"><button className="secondary" data-act="cancel" onClick={stop}>Cancel</button><button className="primary" data-act="continue" disabled={busy} onClick={() => void go({ continued: true })}>{busy ? "Checking…" : "I approved it"}</button></div>
+    </Dialog>
+  );
   return (
     <Dialog title="Set up verification" onClose={onClose} label="setup">
       <p className="vtext">This creates the keys that let your devices and other people verify each other, and an encrypted backup of your message keys.</p>
-      <form onSubmit={(e) => { e.preventDefault(); if (pw && !busy) void go(); }}>
+      <form onSubmit={(e) => { e.preventDefault(); if (!busy) void go(); }}>
         <label>Your account password<input type="password" autoComplete="current-password" value={pw} onChange={(e) => setPw(e.target.value)} autoFocus placeholder="Password of this Matrix account" /></label>
-        <div className="loginwarn info"><Info size={18} aria-hidden /><p>The server asks for it once to allow the new keys. UniChat uses it for this one request and does not keep it. If your account signs in with single sign-on and has no password, set up verification in Element instead.</p></div>
+        <div className="loginwarn info"><Info size={18} aria-hidden /><p>The server asks for it once to allow the new keys. UniChat uses it for this one request and does not keep it. If your account signs in through a web page (single sign-on) and has no password, leave this empty.</p></div>
         {err && <p className="hint err" role="alert">{err}</p>}
-        <div className="vbtns"><button type="button" className="secondary" onClick={onClose}>Cancel</button><button className="primary" disabled={!pw || busy}>{busy ? "Setting up…" : "Set up verification"}</button></div>
+        <div className="vbtns"><button type="button" className="secondary" onClick={onClose}>Cancel</button><button className="primary" disabled={busy}>{busy ? "Setting up…" : "Set up verification"}</button></div>
       </form>
     </Dialog>
   );
@@ -251,8 +286,27 @@ export function AccountVerify({ accountId }: { accountId: string }) {
         {missing && <button className="secondary" data-act="setup" onClick={() => verifyUi.setup(accountId)}><ShieldCheck size={15} /> Set up verification</button>}
         {state !== "verified" && !missing && st && <button className="secondary" data-act="recover" onClick={() => verifyUi.recover(accountId)}><KeyRound size={15} /> Verify with recovery key</button>}
       </div>
+      <MyDevices accountId={accountId} canVerify={!!st && !missing} />
     </div>
   );
+}
+
+/** The account's own devices with their state; another one can be verified from here. Loaded when opened. */
+function MyDevices({ accountId, canVerify }: { accountId: string; canVerify: boolean }) {
+  const [open, setOpen] = useState(false); const [list, setList] = useState<VerificationDevice[]>(); const [err, setErr] = useState("");
+  const load = useCallback(() => { if (open) core.call("verificationDevices", { accountId }).then((l: VerificationDevice[]) => { setList(l ?? []); setErr(""); }, (e: any) => setErr(msg(e))); }, [accountId, open]);
+  useEffect(load, [load]); useChanged(load);
+  return (
+    <details className="vdevices" data-verify-devices onToggle={(e) => setOpen((e.target as HTMLDetailsElement).open)}>
+      <summary>Your devices{list ? ` (${list.length})` : ""}</summary>
+      {err && <p className="hint err">{err}</p>}
+      {!list && !err && <p className="hint">Loading…</p>}
+      <ul>{list?.map((d) => (
+        <li key={d.id} data-device={d.id}><StateShield state={!d.encrypted ? "unknown" : d.verified ? "verified" : "unverified"} />
+          <span className="vdev"><b>{d.name}</b><small>{[d.current ? "This device" : "", !d.encrypted ? "No encryption" : d.verified ? "Verified" : "Not verified", d.lastSeen && !d.current ? `last seen ${fmtDateTime(d.lastSeen)}` : "", d.name !== d.id ? d.id : ""].filter(Boolean).join(" · ")}</small></span>
+          {canVerify && !d.current && d.encrypted && !d.verified && <button className="secondary" data-act="verify-other" onClick={() => verifyUi.verify(accountId, { deviceId: d.id, name: d.name })}>Verify</button>}</li>))}</ul>
+      {list && list.some((d) => !d.current && d.encrypted && !d.verified) && <p className="hint">A device you don't recognise? Sign it out in your Matrix account settings and change your password.</p>}
+    </details>);
 }
 
 /** Contact panel / person: shield + state of that person and "Verify <name>". Renders nothing for messengers without verification. */

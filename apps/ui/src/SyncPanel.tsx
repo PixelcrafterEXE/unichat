@@ -2,6 +2,7 @@
 // Main view = your devices, ONE "Add a device" flow, a small "Connect to another device" for the other side. Everything technical lives under "Advanced" (closed).
 import { useCallback, useEffect, useRef, useState } from "react";
 import { QRCodeSVG } from "qrcode.react";
+import { QrScanner } from "./QrScanner";
 import { copyText, core, fmtDateTime } from "./util";
 import { viaNote } from "./relay";
 import { isSyncLink, takeSyncLink } from "./syncLink";
@@ -109,7 +110,7 @@ export function SyncPanel() {
         <div className="box" id="sync-join">
           <h4 style={{ marginTop: 0 }}>Scan QR code</h4>
           <p className="hint">Of the device that is showing one.</p>
-          {scan ? <Scanner onClose={() => setScan(false)} onLink={(l) => { setScan(false); join({ link: l }); }} />
+          {scan ? <QrScanner onClose={() => setScan(false)} hint="Point the camera at the QR code on the other device." fallback="Couldn't use the camera. Type the code instead." onCode={(r) => { if (!isSyncLink(r.data)) return false; setScan(false); join({ link: r.data.trim() }); return true; }} />
             : typeof navigator !== "undefined" && !!navigator.mediaDevices?.getUserMedia
               ? <div className="btns"><button className="primary inline big pairbtn" id="sync-scan" disabled={busy} onClick={() => setScan(true)}>Scan the code</button></div>
               : <p className="hint">This device has no camera UniChat may use. Type the code below instead.</p>}
@@ -225,34 +226,6 @@ export function Pairing({ p, onStop, onCopy, copied }: { p: any; onStop: () => v
       {p.dht && p.dht !== "off" && <p className="sub" id="sync-pair-net">{p.dht === "ready" ? "Also reachable through the internet: the other device can be on a different network (university, mobile data)." : p.dht === "starting" ? "Opening the internet route for devices on other networks…" : "The internet route is not available here; only devices on the same Wi-Fi can pair."}</p>}
       <div className="btns pairactions"><button className="secondary" id="sync-copy" onClick={() => onCopy(p.link)}>{copied ? "Copied" : "Copy link"}</button>
         <button className="secondary" id="sync-stop" onClick={onStop}>Cancel</button></div></div>);
-}
-
-/** Camera QR scanner (getUserMedia + jsQR, bundled; the decoder is loaded only when the camera opens). Falls back to a message when there is no camera or no permission. */
-function Scanner({ onLink, onClose }: { onLink: (l: string) => void; onClose: () => void }) {
-  const v = useRef<HTMLVideoElement>(null), [msg, setMsg] = useState("Starting the camera…"), [dead, setDead] = useState(false);
-  useEffect(() => {
-    let stop = false, timer = 0, stream: MediaStream | undefined;
-    (async () => {
-      try {
-        stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" }, audio: false });
-        if (stop) return stream.getTracks().forEach((t) => t.stop());
-        const el = v.current!; el.srcObject = stream; await el.play(); setMsg("Point the camera at the QR code on the other device.");
-        const jsQR = (await import("jsqr")).default, c = document.createElement("canvas"), x = c.getContext("2d", { willReadFrequently: true })!;
-        const tick = () => {
-          if (stop) return;
-          if (el.videoWidth) {
-            const k = Math.min(1, 640 / el.videoWidth); c.width = Math.round(el.videoWidth * k); c.height = Math.round(el.videoHeight * k); x.drawImage(el, 0, 0, c.width, c.height);
-            const r = jsQR(x.getImageData(0, 0, c.width, c.height).data, c.width, c.height);
-            if (r && isSyncLink(r.data)) return onLink(r.data.trim());
-          }
-          timer = window.setTimeout(tick, 150);
-        };
-        tick();
-      } catch { if (!stop) { setDead(true); setMsg("Couldn't use the camera. Type the code instead."); } }
-    })();
-    return () => { stop = true; clearTimeout(timer); stream?.getTracks().forEach((t) => t.stop()); };
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
-  return <div className="scanner" id="sync-scanner">{!dead && <video ref={v} playsInline muted />}<p className="sub" id="sync-scan-msg">{msg}</p><div className="btns"><button className="secondary" id="sync-scan-close" onClick={onClose}>Close</button></div></div>;
 }
 
 function Advanced({ st, busy, run, host, port, setHost, setPort }: { st: any; busy: boolean; run: Run; host: string; port: string; setHost: (s: string) => void; setPort: (s: string) => void }) {

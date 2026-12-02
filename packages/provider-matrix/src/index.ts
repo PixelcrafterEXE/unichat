@@ -1102,10 +1102,11 @@ class MatrixConnector implements Connector {
   }
 
   // ---- verification (emoji comparison, set-up, recovery key): see verification.ts and the generic `verification` contract in @unimsg/core
-  verificationStart(target?: { userId?: string; chatId?: string }) { return this.verif.start(target); }
-  verificationAction(id: string, action: VerificationAction) { return this.verif.action(id, action); }
+  verificationStart(target?: { userId?: string; chatId?: string; deviceId?: string }) { return this.verif.start(target); }
+  verificationAction(id: string, action: VerificationAction, data?: string) { return this.verif.action(id, action, data); }
+  verificationDevices() { return this.verif.devices(); }
   verificationStatus(target?: { userId?: string; chatId?: string }) { return this.verif.status(target); }
-  verificationSetup(opts: { password?: string }) { return this.verif.setup(opts); }
+  verificationSetup(opts: { password?: string; continued?: boolean; cancel?: boolean }) { return this.verif.setup(opts); }
   verificationRecover(recoveryKey: string) { return this.verif.recover(recoveryKey); }
   /** A recovery key ("EsT..."), or a passphrase derived with the account's secret-storage key parameters. */
   private async secretKeyFrom(input: string): Promise<Uint8Array> {

@@ -143,13 +143,11 @@ export default [
     await t.ok("explains that nothing is set up", `/no verification keys yet/.test(document.querySelector('[data-verify-account]').textContent) && !document.querySelector('[data-verify-account] [data-act=verify-device]')`);
     await clickIn(t, "", "setup");
     await t.waitSel(".vmodal input[type=password]");
-    await t.ok("button disabled without a password", `document.querySelector('.vmodal form .primary').disabled`);
+    await t.click(".vmodal form .primary");
+    await t.ok("no password on a password account: plain error", `/Enter your account password/.test(${dialogText})`);
     await t.setInput(".vmodal input[type=password]", "wrong");
     await t.click(".vmodal form .primary");
     await t.ok("wrong password: plain error, still on the form", `/password was not accepted/.test(${dialogText}) && document.querySelector('.vmodal input[type=password]')`);
-    await t.setInput(".vmodal input[type=password]", "sso");
-    await t.click(".vmodal form .primary");
-    await t.ok("other auth type is explained", `/sign-in step UniChat cannot do here/.test(${dialogText})`);
     await t.setInput(".vmodal input[type=password]", "s3cret-pw");
     await t.click(".vmodal form .primary");
     await t.waitSel(".vmodal [data-recovery-key]");
@@ -161,7 +159,50 @@ export default [
     await clickAct(t, "done");
     await t.ok("closed; card now Verified", `!document.querySelector('.vmodal') && /This device:\\s*Verified/.test(document.querySelector('[data-verify-account]').textContent)`);
     await t.ok("the password and the key appear nowhere in the page or the call log", `!document.body.innerText.includes('s3cret-pw') && !JSON.stringify(window.__mockVerifyLog).includes('s3cret-pw')`);
-    t.check("the backend got the password (once)", (await log(t)).filter((c) => c.method === "verificationSetup").length === 3);
+    t.check("the backend got the password (once)", (await log(t)).filter((c) => c.method === "verificationSetup").length === 3); // without, wrong, right
+  }),
+
+  test("set up verification with single sign-on: the page to approve, 'not yet', then the recovery key; Cancel tells the backend", async (t) => {
+    await t.open();
+    await t.ev(`(window.__mockVerifyStatus = { device: 'unverified', crossSigning: 'missing', backup: 'none' }, window.__mockSso = true)`);
+    await openCard(t); await clickIn(t, "", "setup"); await t.waitSel(".vmodal form");
+    await t.click(".vmodal form .primary");
+    await t.ok("link to the server's page, opened outside", `(()=>{const a=document.querySelector('.vmodal [data-approve-link]');return a?.href==='https://account.example.org/approve'&&a.target==='_blank'&&/noopener/.test(a.rel)})()`);
+    await t.shot("sso-approve");
+    await clickAct(t, "continue");
+    await t.ok("not approved yet", `/does not have your approval yet/.test(${dialogText})`);
+    await t.ev(`window.__mockApproved = true`); await clickAct(t, "continue");
+    await t.ok("recovery key", `!!document.querySelector('.vmodal [data-recovery-key]')`);
+    await t.open(); await t.ev(`(window.__mockVerifyStatus = { device: 'unverified', crossSigning: 'missing', backup: 'none' }, window.__mockSso = true)`);
+    await openCard(t); await clickIn(t, "", "setup"); await t.waitSel(".vmodal form"); await t.click(".vmodal form .primary"); await t.waitSel(".vmodal [data-approve-link]"); await clickAct(t, "cancel");
+    await t.ok("cancelled in the backend too", `!document.querySelector('.vmodal') && ` + called(`c.method==='verificationSetup'&&c.params.cancel`));
+  }),
+
+  test("QR code: shown as a real code, emojis and scanning offered; scanned -> Yes / No", async (t) => {
+    await t.open();
+    const bytes = `btoa('MATRIX' + String.fromCharCode(2, 1, 0, 200, 255, ...Array.from({length: 100}, (_, i) => (i * 31) & 255)))`;
+    await t.ev(`window.__mockMatrixVerify({ id: 'qr1', phase: 'choose', canScan: true, qr: ${bytes} })`);
+    await t.ok("the code is drawn", `document.querySelector('[data-verify-qr] svg path')?.getAttribute('d').length > 500`);
+    await t.ok("both other ways are offered", `!!document.querySelector('.vmodal [data-act=emoji]') && !!document.querySelector('.vmodal [data-act=scan]')`);
+    await t.shot("qr");
+    await t.ev(`window.__mockMatrixVerify({ id: 'qr1', phase: 'scanned' })`);
+    await t.ok("asks whether the other side shows success", `/scanned your code/.test(${dialogText}) && !document.querySelector('[data-verify-qr]')`);
+    await clickAct(t, "match"); await t.ok("confirmed", called(`c.method==='verificationAction'&&c.params.action==='confirm'&&c.params.id==='qr1'`));
+    await t.ev(`window.__mockMatrixVerify({ id: 'qr1', phase: 'cancelled', reason: 'x' })`); await clickAct(t, "close");
+    await t.ev(`window.__mockMatrixVerify({ id: 'qr2', phase: 'choose', canScan: false, qr: ${bytes} })`);
+    await t.ok("no Scan when the other side shows no code", `!!document.querySelector('.vmodal [data-act=emoji]') && !document.querySelector('.vmodal [data-act=scan]')`);
+    await clickAct(t, "emoji"); await t.ok("emojis", `document.querySelectorAll('.vmodal .vemoji').length===7`);
+  }),
+
+  test("my devices: list with state, another unverified device can be verified by name", async (t) => {
+    await t.open(); await openCard(t);
+    await t.ev(`document.querySelector('[data-verify-devices] summary').click()`);
+    await t.ok("four devices, this one marked", `document.querySelectorAll('[data-verify-devices] li').length===4 && /This device/.test(document.querySelector('[data-device=UNICHAT1]').textContent)`);
+    await t.ok("states", `/Verified/.test(document.querySelector('[data-device=PIXEL8]').textContent) && /Not verified/.test(document.querySelector('[data-device=OLDLAPTOP]').textContent) && /No encryption/.test(document.querySelector('[data-device=SCRIPT]').textContent)`);
+    await t.ok("only the unverified other device has a button", `document.querySelectorAll('[data-verify-devices] [data-act=verify-other]').length===1`);
+    await t.shot("devices");
+    await t.ev(`document.querySelector('[data-device=OLDLAPTOP] [data-act=verify-other]').click()`);
+    await t.ok("started for that device, dialog names it", called(`c.method==='verificationStart'&&c.params.deviceId==='OLDLAPTOP'`) + ` && /Verify Old laptop/.test(${dialogText})`);
   }),
 
   test("verify with recovery key: alternative when no other device is available", async (t) => {
@@ -187,7 +228,7 @@ export default [
 
   test("phone 360px: emoji dialog fits, no overflow, every button is at least 44px", async (t) => {
     await t.device("small"); await t.open();
-    for (const phase of ["waiting", "sas", "confirming", "done", "cancelled"]) {
+    for (const phase of ["waiting", "choose", "scanned", "sas", "confirming", "done", "cancelled"]) {
       await hook(t, { id: "p1", phase, reason: "The emojis did not match, so the verification was stopped." });
       await t.waitSel(".vmodal");
       await t.waitFor(`document.querySelector('.vmodal')`);

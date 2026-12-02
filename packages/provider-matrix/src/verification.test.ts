@@ -191,11 +191,81 @@ test("set up verification: password goes only into the UIA request; recovery key
 test("set up verification: missing / wrong password and servers needing another auth type give plain messages", async () => {
   await assert.rejects(mk({ crypto: setupCrypto([{ stages: ["m.login.password"] }]).crypto }).v.setup({}), /Enter your account password/);
   await assert.rejects(mk({ crypto: setupCrypto([{ stages: ["m.login.password"] }]).crypto }).v.setup({ password: "wrong" }), /password was not accepted/);
-  await assert.rejects(mk({ crypto: setupCrypto([{ stages: ["m.login.sso"] }]).crypto }).v.setup({ password: "pw" }), /sign-in step UniChat cannot do here \(m.login.sso\)/);
+  await assert.rejects(mk({ crypto: setupCrypto([{ stages: ["m.login.recaptcha"] }]).crypto }).v.setup({ password: "pw" }), /sign-in step UniChat cannot do here \(m.login.recaptcha\)/);
   const s = setupCrypto([]); (s.crypto as { getSecretStorageStatus: unknown }).getSecretStorageStatus = async () => ({ defaultKeyId: "K", ready: false });
   await assert.rejects(mk({ crypto: s.crypto }).v.setup({ password: "pw" }), /already has a recovery key/);
   const s2 = setupCrypto([]); (s2.crypto as { isCrossSigningReady: unknown }).isCrossSigningReady = async () => true; (s2.crypto as { getSecretStorageStatus: unknown }).getSecretStorageStatus = async () => ({ defaultKeyId: "K", ready: true });
   await assert.rejects(mk({ crypto: s2.crypto }).v.setup({}), /already set up/);
+});
+
+/** A server that wants the upload approved in the browser: refuses until `approved`. */
+function approvalCrypto(stage: string, params?: object) {
+  const st = { approved: false, auths: [] as unknown[] }, key = { privateKey: new Uint8Array([9]), encodedPrivateKey: "EsTc key" };
+  return { st, crypto: {
+    isCrossSigningReady: async () => false, getSecretStorageStatus: async () => ({ defaultKeyId: null }), getKeyBackupInfo: async () => null, createRecoveryKeyFromPassphrase: async () => key,
+    bootstrapCrossSigning: async (o: { authUploadDeviceSigningKeys: (f: (a: unknown) => Promise<void>) => Promise<void> }) => o.authUploadDeviceSigningKeys(async (auth) => {
+      st.auths.push(auth); if (!auth || !st.approved) throw new MatrixError({ errcode: "M_FORBIDDEN", flows: [{ stages: [stage] }], session: "S1", ...(params ? { params } : {}) }, 401);
+    }),
+    bootstrapSecretStorage: async () => {},
+  } };
+}
+test("set up verification with single sign-on: the page to approve, 'not yet', then the recovery key; nothing is uploaded twice", async () => {
+  const s = approvalCrypto("m.login.sso");
+  const t = mk({ crypto: s.crypto, client: { getFallbackAuthUrl: (k: string, sess: string) => `https://hs/auth/${k}/fallback/web?session=${sess}` } });
+  assert.deepEqual(await t.v.setup({}), { approvalUrl: "https://hs/auth/m.login.sso/fallback/web?session=S1" });
+  assert.deepEqual(await t.v.setup({ continued: true }), { approvalUrl: "https://hs/auth/m.login.sso/fallback/web?session=S1", notYet: true });
+  s.st.approved = true;
+  assert.deepEqual(await t.v.setup({ continued: true }), { recoveryKey: "EsTc key" });
+  assert.deepEqual(s.st.auths, [null, { session: "S1" }, { session: "S1" }]); assert.equal(t.keyDuring(), undefined);
+  await assert.rejects(t.v.setup({ continued: true }), /expired/);
+});
+test("set up verification with OIDC: the account page from the server, https only; cancel and timeout end it", async () => {
+  const url = "https://account.hs/approve";
+  const s = approvalCrypto("m.oauth", { "m.oauth": { url } }), t = mk({ crypto: s.crypto });
+  assert.deepEqual(await t.v.setup({}), { approvalUrl: url });
+  assert.deepEqual(await t.v.setup({ cancel: true }), {}); await tick(); assert.equal(t.keyDuring(), undefined); await assert.rejects(t.v.setup({ continued: true }), /expired/);
+  const bad = approvalCrypto("m.oauth", { "m.oauth": { url: "javascript:alert(1)" } }); await assert.rejects(mk({ crypto: bad.crypto }).v.setup({}), /cannot do here \(m.oauth\)/);
+  const t2 = mk({ crypto: approvalCrypto("org.matrix.cross_signing_reset", { "org.matrix.cross_signing_reset": { url } }).crypto, timeoutMs: 30 });
+  assert.deepEqual(await t2.v.setup({}), { approvalUrl: url }); await tick(60); assert.equal(t2.keyDuring(), undefined); await assert.rejects(t2.v.setup({ continued: true }), /expired/);
+});
+
+// ---- QR codes and my devices
+class QrRequest extends FakeRequest {
+  methods = new Set(["m.qr_code.scan.v1", "m.qr_code.show.v1"]); bytes: Uint8ClampedArray | undefined = new Uint8ClampedArray([77, 0, 255]); scannedWith?: Uint8ClampedArray; bad = false;
+  otherPartySupportsMethod(m: string) { return this.methods.has(m); }
+  async generateQRCode() { return this.bytes; }
+  async scanQRCode(b: Uint8ClampedArray) { if (this.bad) throw new Error("no"); this.scannedWith = b; this.verifier = this.makeVerifier(); this.phase = VerificationPhase.Started; return this.verifier; }
+}
+const qr = (outcome: Promise<void> = new Promise<void>(() => {})) => { const r = new QrRequest(() => new FakeVerifier(new FakeSas(), outcome), "@me:hs", true); r.phase = VerificationPhase.Requested; return r; };
+const begin = async (req: QrRequest) => { const t = mk({ crypto: { requestOwnUserVerification: async () => req } }); const { id } = await t.v.start(); req.setPhase(VerificationPhase.Ready); await tick(); return { t, id }; };
+test("QR: the other side can do it -> choice with my code; they scan mine -> I confirm -> done", async () => {
+  let done!: () => void; const req = qr(new Promise<void>((r) => (done = r))), { t, id } = await begin(req);
+  assert.equal(t.last().phase, "choose"); assert.equal(t.last().qr, Buffer.from([77, 0, 255]).toString("base64")); assert.equal(t.last().canScan, true); assert.deepEqual(req.started, []);
+  const calls: string[] = []; req.verifier = req.makeVerifier(); req.setPhase(VerificationPhase.Started); req.verifier.emit("show_reciprocate_qr", { confirm: () => calls.push("confirm"), cancel: () => calls.push("cancel") }); await tick();
+  assert.equal(t.last().phase, "scanned"); assert.equal(t.last().qr, undefined);
+  await t.v.action(id, "confirm"); assert.deepEqual(calls, ["confirm"]); assert.equal(t.last().phase, "confirming"); done(); await tick(); assert.equal(t.last().phase, "done");
+});
+test("QR: 'No' after they scanned mine stops it; I scan theirs; a wrong code is an error and can be retried; emojis stay possible", async () => {
+  const a = qr(), x = await begin(a); const calls: string[] = []; a.verifier = a.makeVerifier(); a.setPhase(VerificationPhase.Started); a.verifier.emit("show_reciprocate_qr", { confirm() {}, cancel: () => calls.push("cancel") });
+  await x.t.v.action(x.id, "mismatch"); assert.deepEqual(calls, ["cancel"]); assert.equal(x.t.last().phase, "cancelled");
+  let done!: () => void; const b = qr(new Promise<void>((r) => (done = r))), y = await begin(b);
+  b.bad = true; await assert.rejects(y.t.v.action(y.id, "scan", "AAAA"), /does not belong/); assert.equal(y.t.last().phase, "choose"); b.bad = false;
+  await y.t.v.action(y.id, "scan", Buffer.from([1, 200]).toString("base64")); assert.deepEqual([...b.scannedWith!], [1, 200]); assert.equal(y.t.last().phase, "confirming"); done(); await tick(); assert.equal(y.t.last().phase, "done");
+  const c = qr(), z = await begin(c); await z.t.v.action(z.id, "emoji"); await tick(); assert.deepEqual(c.started, ["m.sas.v1"]); await assert.rejects(z.t.v.action(z.id, "emoji"), /nothing to choose/);
+  c.verifier!.emit("show_sas", new FakeSas()); assert.equal(z.t.last().phase, "sas");
+});
+test("QR: neither side can -> straight to the emojis; only showing possible -> no scan; code generation failing is harmless", async () => {
+  const a = qr(); a.methods.clear(); await begin(a); assert.deepEqual(a.started, ["m.sas.v1"]);
+  const b = qr(); b.methods.delete("m.qr_code.show.v1"); const y = await begin(b); assert.equal(y.t.last().phase, "choose"); assert.equal(y.t.last().canScan, false); await assert.rejects(y.t.v.action(y.id, "scan", "AA=="), /no code to scan/);
+  const c = qr(); c.methods.delete("m.qr_code.show.v1"); c.generateQRCode = async () => { throw new Error("x"); }; await begin(c); assert.deepEqual(c.started, ["m.sas.v1"]);
+});
+test("my devices: server names and times joined with the encryption data, this one first; one of them can be verified, not this one", async () => {
+  const asked: string[] = [], req = own(new FakeSas()); req.phase = VerificationPhase.Requested;
+  const t = mk({ client: { getDevices: async () => ({ devices: [{ device_id: "OLD", last_seen_ts: 1000 }, { device_id: "DEV1", display_name: "UniChat", last_seen_ts: 2000 }, { device_id: "PHONE", display_name: "Element", last_seen_ts: 9000 }] }) },
+    crypto: { getUserDeviceInfo: async () => new Map([["@me:hs", new Map([["DEV1", {}], ["PHONE", { displayName: "x" }]])]]), getDeviceVerificationStatus: async (_u: string, d: string) => ({ crossSigningVerified: d === "PHONE" }), requestDeviceVerification: async (_u: string, d: string) => { asked.push(d); return req; } } });
+  assert.deepEqual((await t.v.devices()).map((d) => [d.id, d.name, d.current, d.verified, d.encrypted]), [["DEV1", "UniChat", true, false, true], ["PHONE", "Element", false, true, true], ["OLD", "OLD", false, false, false]]);
+  await t.v.start({ deviceId: "PHONE" }); assert.deepEqual(asked, ["PHONE"]); await tick(); assert.equal(t.last().other.deviceId, "PHONE"); assert.equal(t.last().other.name, "x", "named before the other device answered");
+  await assert.rejects(t.v.start({ deviceId: "DEV1" }), /device you are using/);
 });
 
 test("verify with recovery key: unlocks secret storage (key present only during the call), imports cross-signing; wrong key / no storage / bad input are plain errors", async () => {
