@@ -278,3 +278,82 @@ test("presence: only 1:1 peers are reported, idle counts as online, offline carr
     conn.setPresenceEnabled(false); conn.emitPresence("@bob:hs", "online"); assert.equal(ev.length, 2, "switch off: silent");
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+// ---- account state while the homeserver is unreachable (issue #114)
+async function stateServer(dir: string) {
+  const h = { hang: false, down: false, revoked: false, polls: 0, hung: 0 }; let batch = 0;
+  const srv = createServer((req, res) => {
+    const url = new URL(req.url!, "http://x"); res.setHeader("content-type", "application/json");
+    if (url.pathname.endsWith("/sync")) {
+      const send = () => {
+        if (h.hang) { h.hung++; return; }                // a cut connection: no answer, no error
+        if (h.down) return void req.socket.destroy();
+        if (h.revoked) { res.statusCode = 401; return void res.end(JSON.stringify({ errcode: "M_UNKNOWN_TOKEN", error: "x" })); }
+        h.polls++; res.end(JSON.stringify({ next_batch: "s" + ++batch, rooms: {} }));
+      };
+      return void (Number(url.searchParams.get("timeout")) ? setTimeout(send, 200) : send());
+    }
+    if (h.down || h.hang) return void req.socket.destroy();
+    if (url.pathname.endsWith("/versions")) return void res.end(JSON.stringify({ versions: ["v1.11"], unstable_features: {} }));
+    if (url.pathname.includes("/room_keys/")) { res.statusCode = 404; return void res.end(JSON.stringify({ errcode: "M_NOT_FOUND", error: "none" })); }
+    res.end(JSON.stringify({ one_time_key_counts: { signed_curve25519: 50 }, device_keys: {}, failures: {}, filter_id: "f" }));
+  });
+  await new Promise<void>((ok) => srv.listen(0, "127.0.0.1", ok));
+  writeFileSync(join(dir, "matrix-session.json"), JSON.stringify({ baseUrl: `http://127.0.0.1:${(srv.address() as { port: number }).port}`, userId: ME, deviceId: "D", accessToken: "tok", cryptoKey: Buffer.alloc(32, 1).toString("base64") }));
+  const ev: CoreEvent[] = []; const conn: any = factory.create({ accountId: "st" + dir.slice(-6), dataDir: dir });
+  conn.pollMs = 600; conn.pollGraceMs = 400;             // 30 s + 15 s in real life
+  const states = () => ev.filter((e) => e.type === "account").map((e: any) => [e.data.state, ...(e.data.detail ? [e.data.detail] : [])].join(": "));
+  const until = async (f: () => boolean, ms: number) => { const t = Date.now(); while (Date.now() - t < ms && !f()) await new Promise((r) => setTimeout(r, 50)); assert.ok(f(), "timeout; states: " + states().join(", ")); };
+  const close = async () => { await conn.stop(); srv.close(); srv.closeAllConnections(); rmSync(dir, { recursive: true, force: true }); };
+  await conn.start((e: CoreEvent) => ev.push(e));
+  try { await until(() => h.polls > 3, 15_000); } catch (e) { await close(); throw e; } // past the timeout=0 polls of the start: long polls run
+  return { h, conn, states, until, close };
+}
+const UP = ["connecting", "connected"], DOWN = "disconnected: Cannot reach the homeserver";
+
+test("a hanging sync (cut connection) makes the account disconnected, the next successful sync connected again, signing out stays needs-login", async () => {
+  const s = await stateServer(mkdtempSync(join(tmpdir(), "mx-st-")));
+  try {
+    s.h.hang = true;
+    await s.until(() => s.states().includes(DOWN), 20_000); // well below the SDK's own 80 s
+    assert.deepEqual(s.states(), [...UP, DOWN]);
+    s.h.hang = false;
+    await s.until(() => s.states().length > 3, 20_000);
+    const n = s.h.polls; await s.until(() => s.h.polls > n + 3, 5000);
+    assert.deepEqual(s.states(), [...UP, DOWN, "connected"], "announced once each");
+    await s.conn.logout();
+    await new Promise((r) => setTimeout(r, 1500));
+    assert.deepEqual(s.states(), [...UP, DOWN, "connected", "needs-login"]);
+  } finally { await s.close(); }
+});
+
+test("a single dropped poll does not change the account state", async () => {
+  const s = await stateServer(mkdtempSync(join(tmpdir(), "mx-st-")));
+  try {
+    let fails = 0; s.conn.client.on("sync", (st: string) => { if (st === "RECONNECTING") { fails++; s.h.down = false; } });
+    s.h.down = true; await s.until(() => fails === 1, 5000);
+    const n = s.h.polls; await s.until(() => s.h.polls > n + 1, 12_000);
+    assert.deepEqual(s.states(), UP);
+  } finally { await s.close(); }
+});
+
+test("a server that answers again without a successful sync stays disconnected", async () => {
+  const s = await stateServer(mkdtempSync(join(tmpdir(), "mx-st-")));
+  try {
+    const on = (st: string) => s.conn.client.emit("sync", st, null, st === "ERROR" ? { error: new Error("x") } : undefined);
+    s.conn.client.stopClient(); await new Promise((r) => setTimeout(r, 400)); // only the states below from here on
+    on("ERROR"); on("CATCHUP"); on("RECONNECTING"); assert.deepEqual(s.states(), [...UP, DOWN]);
+    on("SYNCING"); assert.deepEqual(s.states(), [...UP, DOWN, "connected"]);
+  } finally { await s.close(); }
+});
+
+test("stop() during a hanging poll and a revoked session never become disconnected", async () => {
+  const a = await stateServer(mkdtempSync(join(tmpdir(), "mx-st-"))), b = await stateServer(mkdtempSync(join(tmpdir(), "mx-st-")));
+  try {
+    a.h.hang = true; await a.until(() => a.h.hung > 0, 5000); await a.conn.stop();
+    b.h.revoked = true; await b.until(() => b.states().length > 2, 10_000);
+    await new Promise((r) => setTimeout(r, 9000));       // longer than the poll limit plus the SDK's first probe (2 to 7 s)
+    assert.deepEqual(a.states(), UP);
+    assert.deepEqual(b.states(), [...UP, "needs-login: session invalidated"]);
+  } finally { await a.close(); await b.close(); }
+});
