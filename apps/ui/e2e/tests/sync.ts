@@ -314,6 +314,9 @@ export default [
   test("Advanced: use another device's account, home device unreachable note", async (t) => {
     await pairedAsHost(t); await adv(t);
     await t.ok("share switch for every account this device holds", `document.querySelector('[data-proxy="wa-1"]') && document.querySelector('[data-proxy="mm-1"]') && !document.querySelector('[data-proxy="ig-1"]') && /send as this account/.test(document.querySelector('[data-proxy="wa-1"]').closest('label').textContent)`);
+    await t.ok("on by default (#126), with the devices to choose", `document.querySelector('[data-proxy="wa-1"]').checked && document.querySelectorAll('[data-relay-pick="wa-1"]').length>0 && [...document.querySelectorAll('[data-relay-pick="wa-1"]')].every((i)=>i.checked)`);
+    await t.click('[data-relay-pick="wa-1"]'); await t.ok("one device not allowed", `!document.querySelector('[data-relay-pick="wa-1"]').checked`); await t.click('[data-relay-pick="wa-1"]'); await t.ok("allowed again", `document.querySelector('[data-relay-pick="wa-1"]').checked && !document.querySelector('[data-proxy="wa-1"]').disabled`);
+    await t.click('[data-proxy="wa-1"]'); await t.ok("turned off: no device list", `!document.querySelector('[data-proxy="wa-1"]').checked && !document.querySelector('[data-relay-pick="wa-1"]')`);
     await t.click('[data-proxy="wa-1"]'); await t.ok("shared", `document.querySelector('[data-proxy="wa-1"]').checked`);
     await t.ev(`window.__mockSyncOffer()`); await t.waitSel("[data-offer]");
     await t.click("[data-offer] button", "Add account from Desktop"); await t.waitSel("[data-proxy-via]");

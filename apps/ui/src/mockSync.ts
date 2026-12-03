@@ -9,7 +9,7 @@ const S = { enabled: false, paused: false, revoked: false, deviceId: "dev-self",
   listen: { enabled: false, scope: "lan", address: "", interfaces: [{ name: "eth0", address: "192.168.1.20" }, { name: "tailscale0", address: "100.64.0.7" }] } as any, relays: [] as string[], dht: { enabled: true, bootstrap: [] as string[], state: "ready", reason: undefined as string | undefined } as any, advertise: [] as any[],
   media: { policy: { mode: "off", maxFileMB: 25, maxTotalMB: 2048 }, metered: false, wanted: 3, fetchedBytes: 0, active: null as any },
   proxy: { offers: [] as any[], using: [] as any[], shared: [] as string[], asks: [] as any[], decisions: [] as any[] },
-  accounts: [{ id: "wa-1", provider: "whatsapp", label: "WhatsApp", mode: "archive-only", canShareCredentials: false, canShareProxy: true, canMove: true, proxyShared: false }, { id: "mm-1", provider: "mattermost", label: "Work Mattermost", mode: "archive-only", canShareCredentials: true, canShareProxy: true, proxyShared: false, canMove: true },
+  accounts: [{ id: "wa-1", provider: "whatsapp", label: "WhatsApp", mode: "archive-only", canShareCredentials: false, canShareProxy: true, canMove: true, proxyShared: true }, { id: "mm-1", provider: "mattermost", label: "Work Mattermost", mode: "archive-only", canShareCredentials: true, canShareProxy: true, proxyShared: false, canMove: true },
     { id: "ig-1", provider: "instagram", label: "Instagram", mode: "none", canShareCredentials: false, canShareProxy: false, moveWhy: "Signed out here (history only)" }] as any[],
   removedNotice: undefined as any, unlinking: undefined as any, moves: [] as any[], pendingCredentials: [] as any[], discovered: [] as any[], discovery: { available: true } };
 let emitRef: Emit = () => {};
