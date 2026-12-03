@@ -78,6 +78,17 @@ export interface Extracted {
   poll?: { question: string; options: { id: string; text: string }[]; multiple: boolean };
   context?: proto.IContextInfo | null;
   attachment?: { att: Attachment; desc: AttDesc };
+  /** View-once media (a view-once wrapper, or the media's own `viewOnce` flag). */
+  viewOnce?: boolean;
+}
+
+/** A view-once wrapper anywhere in the wrapper chain (Baileys' normalizeMessageContent removes it, so look at the raw message too). */
+export function hasViewOnceWrapper(c: proto.IMessage | null | undefined): boolean {
+  for (let i = 0; i < 6 && c; i++) {
+    if (c.viewOnceMessage || c.viewOnceMessageV2 || c.viewOnceMessageV2Extension) return true;
+    c = c.ephemeralMessage?.message ?? c.documentWithCaptionMessage?.message ?? c.editedMessage?.message ?? c.deviceSentMessage?.message ?? c.groupMentionedMessage?.message;
+  }
+  return false;
 }
 
 const dataUrl = (b: Uint8Array | null | undefined): string | undefined =>
@@ -99,6 +110,7 @@ type Media = proto.Message.IImageMessage & proto.Message.IVideoMessage & proto.M
 
 /** `c` must already be normalized (ephemeral/view-once/edited wrappers unwrapped). Returns undefined for non-chat content. */
 export function extract(c0: proto.IMessage | null | undefined): Extracted | undefined {
+  const wrappedOnce = hasViewOnceWrapper(c0);
   const c = unwrap(c0);
   if (!c) return undefined;
   if (c.protocolMessage || c.reactionMessage || c.senderKeyDistributionMessage || c.pollUpdateMessage) return undefined;
@@ -113,6 +125,7 @@ export function extract(c0: proto.IMessage | null | undefined): Extracted | unde
     const mm = c[field] as Partial<Media> | null | undefined;
     if (!mm) continue;
     const kind: AttachmentKind = type === "audio" && mm.ptt ? "voice" : kind0;
+    const viewOnce = wrappedOnce || !!(mm as { viewOnce?: boolean | null }).viewOnce;
     const mime = mm.mimetype ?? "application/octet-stream";
     const att: Attachment = { id: "a0", kind, mime };
     if (mm.fileName) att.name = mm.fileName;
@@ -120,16 +133,16 @@ export function extract(c0: proto.IMessage | null | undefined): Extracted | unde
     if (mm.width) att.width = mm.width;
     if (mm.height) att.height = mm.height;
     if (mm.seconds) att.durationMs = mm.seconds * 1000;
-    const wf = (mm as proto.Message.IAudioMessage).waveform; if (type === "audio" && wf?.length) att.waveform = Array.from(wf).slice(0, 100);
+    const wf = (mm as proto.Message.IAudioMessage).waveform; if (type === "audio" && wf?.length && !viewOnce) att.waveform = Array.from(wf).slice(0, 100);
     if (type === "video" && (mm as proto.Message.IVideoMessage).gifPlayback) att.gif = true; // GIFs travel as looping muted mp4
-    const th = dataUrl(mm.jpegThumbnail);
+    const th = viewOnce ? undefined : dataUrl(mm.jpegThumbnail); // a view-once picture is never previewed
     if (th) att.thumbnailDataUrl = th;
     const desc: AttDesc = { type, mime, mediaKey: mm.mediaKey ? Buffer.from(mm.mediaKey).toString("base64") : "" };
     if (mm.directPath) desc.directPath = mm.directPath;
     if (mm.url) desc.url = mm.url;
     if (mm.fileName) desc.name = mm.fileName;
     if (mm.fileEncSha256?.length) desc.encSha = Buffer.from(mm.fileEncSha256).toString("base64");
-    return { text: mm.caption ?? "", context: mm.contextInfo, attachment: { att, desc } };
+    return { text: mm.caption ?? "", context: mm.contextInfo, attachment: { att, desc }, ...(viewOnce ? { viewOnce: true } : {}) };
   }
   const pc = c.pollCreationMessage ?? c.pollCreationMessageV2 ?? c.pollCreationMessageV3;
   if (pc) {
