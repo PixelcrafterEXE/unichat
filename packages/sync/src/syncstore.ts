@@ -218,7 +218,8 @@ export class SyncStore implements Store {
         case "ac": {
           const have = i.listAccounts().find((a) => a.id === id);
           // status is per device: an account we only know from a peer is an ARCHIVE here (never auto-started, needs its own sign-in)
-          if (tomb) { if (have && have.status !== "archived") i.putAccount({ ...have, status: "archived" }); }
+          // another device removed it: here it becomes an archive, unless it runs here with a login of its own (e.g. it was moved here): that stays active
+          if (tomb) { if (have && have.status !== "archived" && !c.isLive?.(id)) i.putAccount({ ...have, status: "archived" }); }
           else if (v && typeof v.id === "string") i.putAccount({ id: v.id, provider: String(v.provider), label: String(v.label), status: have?.status ?? "archived" });
           r.accounts = true; break;
         }
