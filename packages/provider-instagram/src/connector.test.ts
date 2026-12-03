@@ -28,7 +28,8 @@ test("chats: names, group, muted, unread counts; members; avatar without the ses
   assert.equal(Buffer.from((await s.conn.avatar({ kind: "chat", id: "500" })).data).toString(), "JPEG"); await s.close();
 });
 test("history: newest page in order, older pages by position, also after a restart without one", async () => {
-  const s = await up(); const h = await s.conn.history("500", { limit: 20 });
+  const s = await up(); await s.conn.chats(); assert.equal(s.conn.accountName(), undefined, "the chat list does not name me (#130)");
+  const h = await s.conn.history("500", { limit: 20 }); assert.equal(s.conn.accountName(), "@me", "my own messages carry my @username");
   assert.equal(h.length, 20); assert.equal(h.at(-1).text, "unread one"); assert.equal(h[0].text, "old 26"); assert.equal(h.find((m: any) => m.fromMe).sender, "Me");
   const h2 = await s.conn.history("500", { limit: 20, beforeMessageId: h[0].id }); assert.equal(h2.at(-1).text, "old 25"); assert.equal(h2.length, 20);
   s.conn.cursors.clear(); assert.equal((await s.conn.history("500", { limit: 5, beforeMessageId: h[0].id })).at(-1).text, "old 25");

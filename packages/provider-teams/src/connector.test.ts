@@ -336,7 +336,7 @@ test("avatars: contact, dm chat, space; 404 and 403 give undefined and are cache
     assert.equal(await s.conn.avatar({ kind: "contact", id: BOB }), undefined);
     const n = s.fake.hits.length; assert.equal(await s.conn.avatar({ kind: "contact", id: BOB }), undefined); assert.equal(s.fake.hits.length, n, "negative cache");
     assert.equal(await s.conn.avatar({ kind: "chat", id: C.group }), undefined); assert.equal(await s.conn.avatar({ kind: "space", id: T1 }), undefined);
-    assert.equal((await s.conn.getProfile()).displayName, "Me Myself");
+    assert.equal((await s.conn.getProfile()).displayName, "Me Myself"); assert.equal(s.conn.accountName(), (await s.conn.getProfile()).handle, "account list name = sign-in address (#130)"); assert.match(s.conn.accountName() ?? "", /@example\.test$/);
   } finally { await s.close(); }
 });
 

@@ -2524,6 +2524,8 @@ class WhatsAppConnector implements Connector {
     return j;
   }
 
+  /** Account list name: the phone number (+...), as the profile shows it. */
+  accountName() { const pn = this.selfPn; return pn ? "+" + pn.slice(0, pn.indexOf("@")) : undefined; }
   async getProfile(): Promise<Profile> {
     const sock = this.live();
     const own = this.ownJid();

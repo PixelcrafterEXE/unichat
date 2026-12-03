@@ -302,7 +302,7 @@ export class Hub {
     this.emit("account", { id, state: "signed-out" }); this.emit("chats-changed", { accountId: id });
   }
   async reloadFromStore(o: { search?: boolean } = {}) {
-    for (const a of this.store.listAccounts()) if (!this.accounts.has(a.id)) this.accounts.set(a.id, { info: this.infoFor(a.id, a.provider, a.label, "signed-out") });
+    for (const a of this.store.listAccounts()) { const have = this.accounts.get(a.id); if (!have) this.accounts.set(a.id, { info: this.infoFor(a.id, a.provider, a.label, "signed-out") }); else have.info.label = a.label; } // a rename synced from another device
     this.mesh.load(this.store.listMeshGroups()); this.loadMerges(); this.reloadAliases(); this.cacheSig.clear(); if (o.search !== false) { this.activity.clear(); void this.searchIndex.rebuild(); }
     this.changed(); this.emit("accounts-changed", {});
   }
@@ -699,7 +699,7 @@ export class Hub {
         if (this.showPresence() && this.setPresence(accountId, e.data)) this.emit("presence", { ...e.data, accountId, ...(e.data.chatId ? { chatId: g(e.data.chatId) } : {}) });
         return;
       }
-      case "chats-changed": return this.emit(e.type, { accountId, chatId: e.data.chatId && g(e.data.chatId) });
+      case "chats-changed": { const a = this.accounts.get(accountId); if (a?.conn?.accountName && this.autoLabel(a.info.id, a.info.provider, a.info.label)) this.autoName(a, false); return this.emit(e.type, { accountId, chatId: e.data.chatId && g(e.data.chatId) }); }
       case "account": {
         const a = this.accounts.get(accountId);
         this.diag.log("account", { account: accountId, state: e.data.state, from: a?.info.state, detail: (e.data as any).detail, ...(a ? {} : { unknown: true }) }); // every state report (floods are folded by the log)
@@ -707,7 +707,7 @@ export class Hub {
           a.info.state = e.data.state;
           this.refreshCaps(a);
           const last = this.store.listAccountEvents(accountId).at(-1)?.kind;
-          if (e.data.state === "connected") { this.store.releaseAccount?.(accountId); this.scheduleWarm(); this.prompts.delete(accountId); if (last !== "linked") this.logEvent(a, "linked"); }
+          if (e.data.state === "connected") { this.autoName(a, true); this.store.releaseAccount?.(accountId); this.scheduleWarm(); this.prompts.delete(accountId); if (last !== "linked") this.logEvent(a, "linked"); }
           else if (e.data.state === "needs-login" && last === "linked") this.logEvent(a, "unlinked"); // the phone removed this device
         }
         return this.emit("account", { ...e.data, id: accountId, ...(a?.info.capabilities ? { capabilities: a.info.capabilities } : {}) });
@@ -720,6 +720,24 @@ export class Hub {
       case "login": this.prompts.set(accountId, { ...e.data, accountId }); return this.emit("login", { ...e.data, accountId });
       default: return this.emit(e.type, { ...(e.data as object), accountId });
     }
+  }
+
+  /** A label nobody chose: the account id (added without a name) or the messenger's name (the fallback below). */
+  private autoLabel(id: string, provider: string, label: string) { return label === id || label === this.factories.get(provider)?.displayName; }
+  /** Names a signed-in account after what the messenger knows (Connector.accountName: handle, number, e-mail), the messenger's name as
+   *  `fallback`, but only while its STORED label is automatic: a rename (here or synced from another device) is never replaced. Writes only
+   *  on a real change, so the synced "ac" row cannot ping-pong. */
+  private autoName(a: Acc, fallback: boolean) {
+    const id = a.info.id, s = this.store.listAccounts().find((x) => x.id === id);
+    if (!s) return;
+    if (!this.autoLabel(id, s.provider, s.label)) { a.info.label = s.label; return; }
+    let name: string | undefined;
+    try { name = a.conn?.accountName?.()?.replace(/\s+/g, " ").trim().slice(0, 100) || undefined; } catch { /* not known */ }
+    if (!name && fallback && s.label === id) name = this.factories.get(s.provider)?.displayName;
+    if (!name || name === s.label) return;
+    a.info.label = name; this.store.putAccount({ ...s, label: name });
+    this.diag.log("account-named", { account: id, how: name === this.factories.get(s.provider)?.displayName ? "messenger" : "connector" });
+    this.emit("accounts-changed", {});
   }
 
   /** Presence by GLOBAL chat id and by `<accountId>:<contactId>` (memory only, never archived). Returns false when nothing changed. */

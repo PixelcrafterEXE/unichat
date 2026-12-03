@@ -679,6 +679,8 @@ class TeamsConnector implements Connector {
     }
     return undefined;
   }
+  /** Account list name: the sign-in address (mail / user principal name). */
+  accountName() { return this.me?.mail || undefined; }
   async getProfile(): Promise<Profile> {
     const api = this.ready(); const me = this.me; const ph = await this.photo("me", "/me/photo/$value");
     let about: string | undefined;

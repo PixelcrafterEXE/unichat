@@ -65,6 +65,8 @@ class SignalConnector implements Connector {
   importContacts(list: { aci: string; profileKey?: string; name?: string; e164?: string; pni?: string }[]) { return this.client.importBackupContacts(list); }
 
   sync() { return this.client.sync(); }
+  /** Account list name: my phone number when the contact list knows it (a linked device is not told its number otherwise). */
+  accountName() { const a = this.client.store.account; return (a && this.client.store.data?.contacts?.[a.aci]?.number) || undefined; }
   getProfile() { return this.client.getProfile(); }
   updateProfile(patch: ProfilePatch) { return this.client.updateProfile(patch); }
   async getPrivacy() { return this.client.getPrivacy(); }

@@ -924,6 +924,8 @@ class DiscordConnector implements Connector {
 
   // ---- own profile ------------------------------------------------------------------------------------------------------
   private bio?: string;
+  /** Account list name: @username (old-style names keep their #discriminator). */
+  accountName() { const u = this.me; return u?.username ? "@" + u.username + (u.discriminator && u.discriminator !== "0" ? "#" + u.discriminator : "") : undefined; }
   async getProfile(): Promise<Profile> {
     const api = this.ready(), me = this.me!;
     const out: Profile = { displayName: me.global_name || me.username, handle: "@" + me.username };

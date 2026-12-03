@@ -895,6 +895,8 @@ class MattermostConnector implements Connector {
     if (u.last_picture_update) { try { p.avatar = await this.ready().bytes(`/users/${u.id}/image?_=${u.last_picture_update}`); } catch { /* none */ } }
     return p;
   }
+  /** Account list name: @username. */
+  accountName() { return this.me?.username ? "@" + this.me.username : undefined; }
   async getProfile(): Promise<Profile> { return this.profileOf(await this.ready().get<MmUser>("/users/me")); }
   async updateProfile(patch: ProfilePatch): Promise<Profile> {
     const api = this.ready();

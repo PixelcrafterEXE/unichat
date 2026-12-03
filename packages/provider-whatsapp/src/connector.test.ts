@@ -130,6 +130,15 @@ function logoutSetup(query: (node: any, ms?: number) => Promise<any>, opened = t
   return { ...t, p, ended };
 }
 
+test("account list name: the own phone number once signed in, nothing before (#130)", () => {
+  const { c, p, done } = setup();
+  try {
+    assert.equal(c.accountName?.(), undefined);
+    (p as any).auth = { creds: { me: { id: "491700000000:3@s.whatsapp.net", lid: "9000:3@lid" } } };
+    assert.equal(c.accountName?.(), "+491700000000");
+  } finally { done(); }
+});
+
 test("logout sends remove-companion-device, awaits the ack, then closes and wipes", async () => {
   const nodes: any[] = [];
   const { c, p, ended, events, done } = logoutSetup(async (node, ms) => { nodes.push([node, ms]); await new Promise((r) => setTimeout(r, 20)); return { tag: "iq", attrs: { type: "result" } }; });

@@ -705,6 +705,8 @@ class ThreemaMdConnector implements Connector {
     await this.med!.transaction(Enum.scope.SETTINGS_SYNC, async () => { await this.med!.reflect({ settingsSync: { update: { settings: { blockedIdentities: { identities: [...list] } } } } }); });
     this.st.blocked = [...list]; this.markDirty(); this.emit({ type: "chats-changed", data: { chatId } });
   }
+  /** Account list name: the Threema ID. */
+  accountName() { return this.me || undefined; }
   async getProfile(): Promise<Profile> {
     const b64 = this.st.avatars.own; return { displayName: this.st.nickname ?? "", handle: this.me, ...(b64 ? { avatar: { data: new Uint8Array(Buffer.from(b64, "base64")), mime: "image/jpeg" } } : {}) };
   }

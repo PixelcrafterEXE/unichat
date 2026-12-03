@@ -147,6 +147,8 @@ class InstagramConnector implements Connector {
   }
 
   // ---------------------------------------------------------------- read
+  /** Account list name: my @username, once a thread listed me among its people (the session itself only carries a numeric id). */
+  accountName() { const u = this.me ? this.people.get(this.me)?.username : undefined; return u ? "@" + u : undefined; }
   async spaces() { return []; }
   async chats(): Promise<Chat[]> { if (!this.threads.size) await this.inbox(); return [...this.threads.values()].map((t) => t.chat); }
   /** A page of a chat, newest first as Instagram sends it. */
