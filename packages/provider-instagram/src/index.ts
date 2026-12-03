@@ -4,7 +4,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { join } from "node:path";
 import type { Capabilities, Chat, Connector, Contact, CoreEvent, HistoryQuery, Message, OutgoingMessage, ProviderFactory } from "@unimsg/core";
 import { COOKIES, IgError, WebClient, parseSession, type Session } from "./web.js";
-import type { Op } from "./ops.js";
+import { UNSEND_OP, type Op } from "./ops.js";
 import { contact, edges, isoMs, mapMessage, mapThread, marks, reactions, type Marks, type MediaRef, type Person } from "./map.js";
 
 export const CAPABILITIES: Capabilities = {
@@ -28,6 +28,7 @@ class InstagramConnector implements Connector {
   // my messages not yet seen by everyone (`chat|message` -> time) and the others' "seen up to" marks per chat: both kept in STATE_FILE,
   // so what was read while UniChat was off still turns into receipts
   private mine = new Map<string, number>(); private marks = new Map<string, Marks>(); private dirty = false;
+  private known = new Map<string, { at: number; me: boolean }>(); // `chat|message` -> when, mine? (to tell a message unsent elsewhere)
   private lastTs: Record<string, number> = {}; private fresh = true;
   private stopped = true; private loopId = 0; private wake?: () => void; private promptN = 0; private lastState = "";
   private accountId: string; private dataDir: string;
@@ -60,7 +61,7 @@ class InstagramConnector implements Connector {
   // ---------------------------------------------------------------- files (the session is a secret: private, atomic, never logged)
   private read<T>(n: string): T | undefined { try { const f = join(this.dataDir, n); return existsSync(f) ? (JSON.parse(readFileSync(f, "utf8")) as T) : undefined; } catch { return undefined; } }
   private save(n: string, v: unknown) { try { mkdirSync(this.dataDir, { recursive: true, mode: 0o700 }); const f = join(this.dataDir, n), t = f + ".tmp"; writeFileSync(t, JSON.stringify(v), { mode: 0o600 }); chmodSync(t, 0o600); renameSync(t, f); } catch { /* a full disk must not end the session */ } }
-  private wipe() { for (const n of [SESSION_FILE, STATE_FILE]) rmSync(join(this.dataDir, n), { force: true }); this.lastTs = {}; this.fresh = true; this.mine.clear(); this.marks.clear(); this.threads.clear(); this.people.clear(); this.media.clear(); this.seen.clear(); this.cursors.clear(); }
+  private wipe() { for (const n of [SESSION_FILE, STATE_FILE]) rmSync(join(this.dataDir, n), { force: true }); this.lastTs = {}; this.fresh = true; this.mine.clear(); this.marks.clear(); this.threads.clear(); this.people.clear(); this.media.clear(); this.seen.clear(); this.cursors.clear(); this.known.clear(); }
 
   // ---------------------------------------------------------------- sign-in
   private prompt(error?: string) {
@@ -125,6 +126,7 @@ class InstagramConnector implements Connector {
   }
   private remember(chatId: string, r: { message: Message; media: Map<string, MediaRef> }, rx = JSON.stringify(r.message.reactions ?? [])) {
     this.seen.set(`${chatId}|${r.message.id}`, rx); bound(this.seen, 10_000);
+    this.known.set(`${chatId}|${r.message.id}`, { at: Date.parse(r.message.time), me: r.message.fromMe }); bound(this.known, 10_000);
     for (const [a, m] of r.media) this.media.set(`${chatId}|${r.message.id}|${a}`, m); bound(this.media, 5000);
     if (r.message.fromMe) this.mark(chatId, r.message.id, Date.parse(r.message.time));
   }
@@ -157,7 +159,20 @@ class InstagramConnector implements Connector {
     for (const e of list) { const u = e.node.sender?.user_dict, f = String(e.node.sender_fbid ?? ""); if (u && f && !this.people.has(f)) this.people.set(f, { fbid: f, name: u.full_name || u.username || "Instagram user", ...(u.username ? { username: u.username } : {}), ...(u.profile_pic_url ? { pic: u.profile_pic_url } : {}) }); }
     for (const e of list) if (String(e.node.sender_fbid) === this.me) this.mark(chatId, String(e.node.message_id ?? e.node.id), Number(e.node.timestamp_ms)); // (not "seen": poll() still has to deliver them)
     this.receipts(chatId, th.slide_read_receipts);
-    return { nodes: list.map((e) => e.node), more: th.slide_messages?.page_info?.has_next_page === true };
+    const nodes = list.map((e) => e.node), more = th.slide_messages?.page_info?.has_next_page === true; this.gone(chatId, nodes, more);
+    return { nodes, more };
+  }
+  /** An unsent message (by anyone, also from another device) is simply no longer listed: one known between the oldest and the newest of a page
+   *  Instagram returned, but not on it, is shown as deleted. Only judged inside the page, so a message just sent that Instagram does not list yet stays. */
+  private gone(chatId: string, nodes: any[], more: boolean) {
+    const ts = nodes.map((n) => Number(n?.timestamp_ms)).filter((n) => Number.isFinite(n) && n > 0); if (!ts.length) return;
+    const hi = Math.max(...ts), lo = more ? Math.min(...ts) : -Infinity, ids = new Set(nodes.map((n) => String(n.message_id ?? n.id))), p = chatId + "|";
+    for (const [k, v] of this.known) if (k.startsWith(p) && v.at > lo && v.at < hi && !ids.has(k.slice(p.length))) this.dropped(chatId, k.slice(p.length));
+  }
+  private dropped(chatId: string, messageId: string) {
+    const k = `${chatId}|${messageId}`; this.known.delete(k); this.seen.delete(k); this.mine.delete(k);
+    for (const m of this.media.keys()) if (m.startsWith(k + "|")) this.media.delete(m);
+    this.emit({ type: "message-update", data: { chatId, messageId, patch: { deleted: true, text: "" } } });
   }
   async history(chatId: string, q: HistoryQuery): Promise<Message[]> {
     const want = Math.max(1, Math.min(q.limit, 60)), out: Message[] = []; let after = q.beforeMessageId ? this.cursors.get(`${chatId}|${q.beforeMessageId}`) : undefined;
@@ -208,6 +223,13 @@ class InstagramConnector implements Connector {
     if (emoji) { const x = list.find((r) => r.emoji === emoji); if (x) { x.senderIds.push(this.me); x.mine = true; } else list.push({ emoji, senderIds: [this.me], mine: true }); }
     const out = list.map(({ mine, ...r }) => ({ ...r, ...(mine ? { mine } : {}) }));
     this.seen.set(`${chatId}|${messageId}`, JSON.stringify(out)); this.emit({ type: "message-update", data: { chatId, messageId, patch: { reactions: out } } });
+  }
+  /** Unsend: gone for everyone (Instagram has no "delete for me"). UNVERIFIED request name and variables, see UNSEND_OP in ops.ts. */
+  async delete(chatId: string, messageId: string): Promise<void> {
+    if (this.known.get(`${chatId}|${messageId}`)?.me === false) throw new Error("Only your own messages can be unsent on Instagram.");
+    const d = await this.need().gql<any>(UNSEND_OP, { input: { item_id: "", message_id: messageId, thread_id: chatId } }); // shaped like the reaction request: a guess
+    if (Object.values(d ?? {}).some((v: any) => v?.success === false)) throw new Error("Instagram did not unsend the message.");
+    this.dropped(chatId, messageId);
   }
   async markRead(chatId: string, upToMessageId: string): Promise<void> {
     if (!this.threads.has(chatId)) await this.inbox();

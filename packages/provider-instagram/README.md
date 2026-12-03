@@ -25,6 +25,7 @@ browser name in `instagram-session.json` (0600) and sends them to www.instagram.
 |---|---|
 | Verified against the real service (2026-12-02, read only, a real account) | session accepted outside the browser, chat list, groups, history with older pages, pictures, shared posts with preview, reactions, members, avatars; reading the current ids from Instagram's scripts |
 | Built from the recording, fake-tested only | sending text and replies, reactions, marking as read, new messages by polling, read status and receipts (who, after restarts, of messages sent elsewhere), renewing tokens, logout, the sign-in windows |
-| Not there | sending files, deleting, editing, typing, realtime, message requests, starting chats, managing groups, chats beyond the newest page of the list (15) |
+| Fake-tested only, request UNVERIFIED, switched off (`deletes: false`) | unsending own messages (`UNSEND_OP` in `ops.ts`: name and variables are a guess, the id is only taken from Instagram's own scripts, so nothing is sent until a request of that name is found there); messages unsent elsewhere shown as deleted (they are no longer listed: noticed when the chat is loaded again or has news) |
+| Not there | sending files, editing, typing, realtime, message requests, starting chats, managing groups, chats beyond the newest page of the list (15) |
 
 Tests: `pnpm --filter @unimsg/provider-instagram test` (in-process fake on 127.0.0.1, invented people). `UNIMSG_IG_BASE` (loopback only), `UNIMSG_IG_PACE_MS`, `UNIMSG_IG_POLL_MS`.

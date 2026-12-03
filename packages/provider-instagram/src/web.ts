@@ -103,14 +103,16 @@ export class WebClient {
         const r = await this.once<T>(name, variables);
         if ("data" in r) return r.data;
         if (r.why === "stale" && attempt === 0) { await this.tokens(true); continue; }
-        if (r.why === "outdated" && attempt <= 1 && (await this.discover())) continue;
+        if (r.why === "outdated" && attempt <= 1 && (await this.discover(name))) continue;
+        if (r.why === "outdated" && !this.ids[name]!.id) throw new IgError("UniChat could not find Instagram's request for this, so it is not possible yet.", "outdated");
         if (r.why === "outdated") throw new IgError("Instagram changed its web client, so this does not work until UniChat is updated.", "outdated");
         throw new IgError("Instagram refused the request.", "http");
       }
     });
   }
   private async once<T>(name: OpName, variables: Record<string, unknown>): Promise<{ data: T } | { why: "stale" | "outdated" | "failed" }> {
-    const t = await this.tokens(), op = this.ids[name]!;
+    const op = this.ids[name]!; if (!op.id) return { why: "outdated" }; // not known yet: nothing to send
+    const t = await this.tokens();
     const form = { av: t.actor, __d: "www", __user: "0", __a: "1", __req: "1", dpr: "1", __ccg: "GOOD", __rev: t.rev, __hsi: t.hsi, __comet_req: "7", fb_dtsg: t.dtsg, jazoest: "2" + [...t.dtsg].reduce((n, c) => n + c.charCodeAt(0), 0), lsd: t.lsd, __spin_r: t.rev, __spin_b: "trunk", __spin_t: String(Math.floor(t.at / 1000)),
       fb_api_caller_class: "RelayModern", fb_api_req_friendly_name: name, server_timestamps: "true", variables: JSON.stringify({ ...variables, ...Object.fromEntries(op.provided.map((p) => [p, providedValue(p)])) }), doc_id: op.id };
     const res = await this.fetch("/api/graphql", { method: "POST", body: new URLSearchParams(form).toString(), headers: { "Content-Type": "application/x-www-form-urlencoded", "X-IG-App-ID": APP_ID, "X-CSRFToken": this.o.session.cookies.csrftoken!, "X-FB-Friendly-Name": name, "X-FB-LSD": t.lsd, "X-ASBD-ID": "359341", Origin: this.base, Referer: this.base + "/direct/inbox/", "Sec-Fetch-Dest": "empty", "Sec-Fetch-Mode": "cors", "Sec-Fetch-Site": "same-origin" } });
@@ -126,13 +128,14 @@ export class WebClient {
     return { why: "failed" };
   }
 
-  /** Reads the current request ids from instagram.com's own scripts (public files, fetched without the session). At most twice a day: it is many MB. */
-  private async discover(): Promise<boolean> {
+  /** Reads the current request ids from instagram.com's own scripts (public files, fetched without the session). At most twice a day: it is many MB.
+   *  Requests with no id of our own (unverified, see ops.ts) are only searched for until found when `want` is one of them. */
+  private async discover(want?: OpName): Promise<boolean> {
     if (Date.now() - this.discoveredAt < DISCOVER_MS) return false;
     this.discoveredAt = Date.now();
     const html = (await this.tokens(true)).html.replace(/\\\//g, "/"), found = new Map<string, Op>();
     const urls = [...new Set([...html.matchAll(/https?:\/\/[a-z0-9.:]+\/rsrc\.php\/[^"'\\\s<>]+?\.js[^"'\\\s<>]*/g)].map((m) => m[0].replace(/&amp;/g, "&")))].filter(scriptAllowed).slice(0, 1000);
-    const done = () => Object.entries(OPS).every(([n, o]) => found.get(n)?.id && (!o.provided.length || found.get(n)!.provided.length));
+    const done = () => Object.entries(OPS).every(([n, o]) => (!o.id && n !== want) || (found.get(n)?.id && (!o.provided.length || found.get(n)!.provided.length)));
     for (let i = 0; i < urls.length && !done(); i += 4) await Promise.all(urls.slice(i, i + 4).map(async (u) => { try { const r = await igFetch(u, { headers: { "User-Agent": this.o.session.ua, "Accept-Encoding": "gzip, br" }, redirect: "error", signal: AbortSignal.timeout(40_000) }); if (r.ok) scanScript(await r.text(), found); } catch { /* the next one */ } }));
     let changed = false;
     for (const [n, f] of found) { const cur = this.ids[n]!; const next = { id: f.id || cur.id, provided: f.provided.length ? f.provided : cur.provided }; if (JSON.stringify(next) !== JSON.stringify(cur)) { this.ids[n] = next; changed = true; } }
