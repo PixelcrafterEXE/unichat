@@ -43,6 +43,22 @@ test("polling: nothing is delivered at first; new messages once, own ones too; r
   await waitFor(() => s.of("message-update").length === 1); assert.deepEqual(s.of("message-update")[0].patch.reactions, [{ emoji: "🔥", senderIds: [ANNA] }]); assert.equal(s.of("message").length, 2, "the log line is no message");
   await s.close();
 });
+test("read status: own messages from any device and after a restart; in groups who has seen them", async () => {
+  const s = await up(), own = (await s.conn.history("500", { limit: 20 })).filter((m: any) => m.fromMe);
+  assert.ok(own.length && own.every((m: any) => m.status === "read" && m.receipts.map((r: any) => r.id).join() === ANNA), "older own messages: seen by Anna");
+  const t = s.fake.threads[0]!, now = Date.now(); t.msgs.push({ id: "mid.phone", from: ME, ts: now, text: "from my phone" }); t.read[ANNA] = now + 10; // sent and seen before UniChat looked
+  await waitFor(() => s.of("message").some((m) => m.id === "mid.phone")); const p = s.of("message").find((m) => m.id === "mid.phone");
+  assert.equal(p.status, "read"); assert.deepEqual(p.receipts, [{ id: ANNA, read: new Date(now + 10).toISOString() }]);
+  const m = await s.conn.send("500", { text: "later" }); await s.conn.stop(); t.read[ANNA] = Date.now() + 1000; // seen while UniChat was off
+  const s2 = await up({ dir: s.dir, fake: s.fake }); await waitFor(() => s2.of("receipt").some((r) => r.messageId === m.id && r.by === ANNA && r.status === "read"), 5000, "receipt after restart");
+  const g = s.fake.threads[1]!, at = Date.now() + 5000; g.msgs.push({ id: "mid.g2", from: ME, ts: at, text: "who reads" }); g.read[ANNA] = at + 1;
+  await waitFor(() => s2.of("message").some((x) => x.id === "mid.g2")); const gm = s2.of("message").find((x) => x.id === "mid.g2");
+  assert.equal(gm.status, "read"); assert.deepEqual(gm.receipts.map((r: any) => r.id), [ANNA], "Ben has not seen it");
+  g.read[BEN] = at + 2; await waitFor(() => s2.of("receipt").some((r) => r.messageId === "mid.g2" && r.by === BEN)); assert.equal(s2.conn.mine.has("501|mid.g2"), false, "forgotten once everyone has seen it");
+  const people = new Map(), n = { message_id: "x", sender_fbid: ME, timestamp_ms: "1780000000000" };
+  assert.deepEqual([mapMessage(n, "c", ME, people, { [ANNA]: 1779999999999, [ME]: 1790000000000 })!.message.status, mapMessage(n, "c", ME, people, { [ANNA]: 1780000000000 })!.message.status], ["sent", "read"], "my own mark is no receipt");
+  await s2.close();
+});
 test("restart: only what came meanwhile is delivered", async () => {
   const s = await up(); await new Promise((r) => setTimeout(r, 120)); await s.conn.stop();
   s.fake.threads[1]!.msgs.push({ id: "mid.off", from: BEN, ts: Date.now(), text: "while off" });
