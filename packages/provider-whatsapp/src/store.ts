@@ -29,6 +29,26 @@ export interface StoredEvent {
   secret: string; // base64 messageSecret of the event creation message
   name: string; description?: string; start: number; end?: number; place?: string; canceled?: boolean; extraGuests?: boolean; joinLink?: string;
 }
+/**
+ * One picture / video of a WhatsApp album (#125). In WhatsApp each is a message of its own that names the album's parent message
+ * (messageAssociation MEDIA_ALBUM); UniChat shows the album as ONE message whose id is the parent's id. The WhatsApp id of every
+ * picture is kept here, so reactions, replies, receipts, edits and deletes that name a picture find the album (Store.find).
+ */
+export interface AlbumPart {
+  /** WhatsApp id of this picture / video */
+  id: string;
+  /** id of its attachment in `m.attachments` / `att` (the WhatsApp id; `<id>.hd` once its HD copy is folded in) */
+  att: string;
+  /** messageAssociation.messageIndex, when WhatsApp gives one (order; otherwise the order of arrival) */
+  i?: number;
+  ts: number;
+  /** its own caption (mentions already rendered) */
+  text?: string;
+  /** id of its HD copy, folded in (see foldHd) */
+  hd?: string;
+  /** deleted for everyone: no longer shown, its id still finds the album */
+  deleted?: boolean;
+}
 export interface StoredMsg {
   /** a CIPHERTEXT placeholder that still waits for the real content */
   waiting?: boolean;
@@ -46,6 +66,10 @@ export interface StoredMsg {
   att?: Record<string, AttDesc>;
   /** id of the HD copy WhatsApp sent as a message of its own, folded into this one (see foldHd) */
   hdId?: string;
+  /** an album (#125): `m.id` is the album's parent message, these are its pictures / videos in display order */
+  parts?: AlbumPart[];
+  /** the album's parent message itself was seen (or sent by us): its id is a real WhatsApp message too */
+  head?: boolean;
 }
 export interface StoredChat {
   id: string; kind: ChatKind; name?: string;
@@ -123,8 +147,10 @@ export class Store {
   /** Stop all timers and forget pending writes (used by logout before wiping the dir). */
   discard() { if (this.timer) clearTimeout(this.timer); this.timer = undefined; this.dirty = false; }
 
+  /** By message id; a WhatsApp id of one picture of an album finds the album (#125). */
   find(chatId: string, messageId: string): StoredMsg | undefined {
-    return this.data.msgs[chatId]?.find((s) => s.m.id === messageId);
+    const arr = this.data.msgs[chatId];
+    return arr?.find((s) => s.m.id === messageId) ?? arr?.find((s) => s.parts?.some((p) => p.id === messageId));
   }
 
   /** Insert keeping ascending order; returns false when already present. */

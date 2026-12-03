@@ -179,7 +179,7 @@ test("reply edge cases: quote goes on the first part only; unknown target sends 
   try {
     p.applyGroup({ id: G, subject: "G", participants: members });
     p.intake({ key: { remoteJid: G, id: "q1", fromMe: false, participant: BOB }, messageTimestamp: 4, message: { conversation: "orig" } }, true);
-    await c.send(G, { text: "re", replyToMessageId: "q1", attachments: [{ kind: "image", mime: "image/png", data: new Uint8Array([1]) }, { kind: "image", mime: "image/png", data: new Uint8Array([2]) }] });
+    await c.send(G, { text: "re", replyToMessageId: "q1", attachments: [{ kind: "image", mime: "image/png", data: new Uint8Array([1]) }, { kind: "file", mime: "application/pdf", name: "a.pdf", data: new Uint8Array([2]) }] }); // not an album (album.test.ts)
     assert.equal(sent[0]!.opts.quoted.key.id, "q1");
     assert.equal(sent[0]!.opts.quoted.key.participant, BOB);
     assert.equal(sent[1]!.opts, undefined);
