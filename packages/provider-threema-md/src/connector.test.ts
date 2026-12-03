@@ -54,7 +54,7 @@ test("login: consent required, QR, same emoji, join, session sealed 0600, slot r
     assert.equal(chats.find((c: any) => c.name === "Team").kind, "group"); assert.equal(chats.find((c: any) => c.name === "Team").canManage, false);
     const av = await conn.avatar({ kind: "chat", id: "ALICE001" }); assert.deepEqual([...av.data], [0xff, 0xd8, 1, 2, 3]); assert.equal(av.mime, "image/jpeg");
     assert.deepEqual((await conn.members("ALICE001/" + hexId(77n))).map((m: any) => m.id).sort(), ["ALICE001", "BOBBOB02", "PHONE001"]);
-    assert.equal((await conn.getProfile()).displayName, "Phone Owner"); assert.equal((await conn.getProfile()).handle, "PHONE001");
+    assert.equal((await conn.getProfile()).displayName, "Phone Owner"); assert.equal((await conn.getProfile()).handle, "PHONE001"); assert.equal(conn.accountName(), "PHONE001", "account list name (#130)");
     assert.deepEqual(await conn.history("ALICE001", { limit: 10 }), []);
     // the CSP login carried our stable device identity and the documented extensions
     assert.equal(w.be.extensions.length, 1); assert.ok(Buffer.from(w.be.extensions[0]).includes(Buffer.from("UniChat")));

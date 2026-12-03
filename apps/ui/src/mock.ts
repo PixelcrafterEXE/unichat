@@ -10,6 +10,7 @@ import { mockSafCall, mockSafHandles } from "./mockSaf"; // Android "Find the ba
 import { mockWhatsAppImportCall, mockWhatsAppImportHandles } from "./mockWhatsAppImport"; // WhatsApp history import mock
 import { MOCK_WEBM_B64 } from "./mockVideo";
 import { seedUx } from "./mockUx";
+import { withoutHdTwins } from "./hdpairs";
 import { mockExtraCall, mockExtraHandles } from "./mockExtra";
 import { installMatrixVerifyHooks, mockMatrixVerifyCall, mockMatrixVerifyHandles } from "./mockMatrixVerify"; // Matrix emoji verification mock
 import { recordReceipt, seedReceipts, sendReceipts } from "./mockReceipts";
@@ -465,7 +466,8 @@ export function mockTransport() {
         case "chatMedia": {
           if ((globalThis as any).__mockNoChatMedia) throw new Error("unknown method chatMedia"); // test hook: an older backend
           // paged like the real backend: newest first, `kinds` (media / files / voice / links), `before` = cursor of the previous page, `count` on the first page
-          const ids = isMerge(p.chatId) ? merges.get(p.chatId)?.members ?? [] : [p.chatId], all = ids.flatMap((c) => store[c] ?? []).filter((x) => !x.deleted);
+          const ids = isMerge(p.chatId) ? merges.get(p.chatId)?.members ?? [] : [p.chatId];
+          const all = withoutHdTwins(ids.flatMap((c) => store[c] ?? []).sort(cmpMsg), (c) => chats.find((x) => x.id === c)?.provider ?? "").filter((x) => !x.deleted); // like the backend: an HD pair once
           { const d = (globalThis as any).__mockSlowChatMedia; if (d && p.before === undefined) await new Promise((r) => setTimeout(r, d)); } // test hook (ms)
           const KINDS = ["media", "files", "voice", "links"], kinds: string[] = (Array.isArray(p.kinds) ? p.kinds : ["media", "files"]).filter((k: string) => KINDS.includes(k));
           const kindsOf = (x: Message) => { const k = new Set<string>(); for (const a of x.attachments ?? []) k.add(a.kind === "image" || a.kind === "video" ? "media" : a.kind === "file" ? "files" : a.kind === "voice" || a.kind === "audio" ? "voice" : ""); if (/https?:\/\/\S+/i.test(x.text ?? "") || (x.cards ?? (x.card ? [x.card] : [])).some((c) => c.url)) k.add("links"); k.delete(""); return [...k]; };

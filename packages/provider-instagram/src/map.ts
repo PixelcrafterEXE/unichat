@@ -27,8 +27,14 @@ export function reactions(n: any, me: string): Reaction[] {
   return [...by.values()];
 }
 
-/** One message; undefined for log noise and things without an id. */
-export function mapMessage(n: any, chatId: string, me: string, people: Map<string, Person>): { message: Message; media: Map<string, MediaRef> } | undefined {
+/** "Seen up to" marks of a chat (`slide_read_receipts`, as recorded in the inbox list): fbid -> watermark_timestamp_ms. */
+export type Marks = Record<string, number>;
+export function marks(list: unknown): Marks {
+  const out: Marks = {}; for (const x of Array.isArray(list) ? list : []) { const by = s(x?.participant_fbid), to = Number(x?.watermark_timestamp_ms); if (by && to > 0) out[by] = to; } return out;
+}
+
+/** One message; undefined for log noise and things without an id. `read`: the chat's marks, so my messages say who has seen them (also ones sent elsewhere). */
+export function mapMessage(n: any, chatId: string, me: string, people: Map<string, Person>, read?: Marks): { message: Message; media: Map<string, MediaRef> } | undefined {
   const id = s(n?.message_id) || s(n?.id), time = isoMs(n?.timestamp_ms); if (!id || !time || isNoise(n)) return undefined;
   const sender = s(n.sender_fbid), fromMe = sender === me, c = n.content ?? {}, type = s(c.__typename), media = new Map<string, MediaRef>();
   const known = people.get(sender), m: Message = { id, chatId, senderId: sender, sender: fromMe ? "Me" : known?.name ?? (s(n.sender?.name) || "Instagram user"), text: s(c.text_body) || s(n.text_body), time, fromMe, ...(fromMe ? { status: "sent" as const } : {}) };
@@ -58,6 +64,10 @@ export function mapMessage(n: any, chatId: string, me: string, people: Map<strin
   const rt = n.replied_to_message, rid = s(rt?.message_id) || s(n.replied_to_message_id);
   if (rid) m.replyTo = { messageId: rid, ...(s(rt?.sender?.name) ? { sender: s(rt.sender.name) } : {}), ...(s(rt?.text_body) ? { textPreview: s(rt.text_body).slice(0, 120) } : {}) };
   if (n.igd_is_forwarded === true) m.forwarded = true;
+  // Read = someone else's mark reached it (in groups as on the other networks: anyone; the receipts say who). The mark is the best "read at" we have:
+  // whether Instagram's watermark is the moment of reading or the time of the last message seen was not observed live.
+  const at = Number(n.timestamp_ms), rc = fromMe ? Object.entries(read ?? {}).filter(([by, to]) => by !== me && to >= at).map(([id, to]) => ({ id, read: isoMs(to) ?? time })) : [];
+  if (rc.length) { m.status = "read"; m.receipts = rc; }
   return { message: m, media };
 }
 
@@ -66,7 +76,7 @@ export function mapThread(node: any, accountId: string): { chat: Chat; people: P
   const t = node?.as_ig_direct_thread, id = s(node?.id) || s(t?.id); if (!t || !id) return undefined;
   const me = s(t.viewer?.interop_messaging_user_fbid), people = (Array.isArray(t.users) ? t.users : []).map(person).filter(Boolean) as Person[], others = people.filter((p) => p.fbid !== me);
   const msgs = edges(t.slide_messages).map((e) => e.node), newest = msgs.find((n) => !isNoise(n));
-  const mark = Number((Array.isArray(t.slide_read_receipts) ? t.slide_read_receipts : []).find((r: any) => s(r?.participant_fbid) === me)?.watermark_timestamp_ms ?? 0);
+  const mark = marks(t.slide_read_receipts)[me] ?? 0;
   const fresh = msgs.filter((n) => s(n.sender_fbid) !== me && !isNoise(n) && n.content?.__typename !== "SlideMessageAdminText" && Number(n.timestamp_ms) > mark).length;
   const group = t.is_group === true, unread = fresh || (t.marked_as_unread === true ? 1 : 0), at = isoMs(t.last_activity_timestamp_ms);
   const chat: Chat = { id, accountId, provider: "instagram", kind: group ? "group" : "dm", name: s(t.thread_title) || others.map((p) => p.name).join(", ") || "Instagram chat",

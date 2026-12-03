@@ -208,6 +208,7 @@ test("connector: sync -> chats/spaces/messages, no login prompt with stored sess
     assert.equal(await conn.avatar!({ kind: "chat", id: "!ch:hs" }), undefined);
     assert.equal(await conn.avatar!({ kind: "contact", id: "garbage" }), undefined);
     // profile + privacy
+    assert.equal(conn.accountName!(), ME, "account list name (#130)");
     const prof = await conn.getProfile!();
     assert.deepEqual([prof.displayName, prof.handle, [...prof.avatar!.data], prof.avatar!.mime], ["Me Old", ME, [137, 80, 78, 71], "image/png"]);
     await conn.updateProfile!({ displayName: " New Name ", avatar: { data: new Uint8Array([1, 2]), mime: "image/png" } });

@@ -285,7 +285,7 @@ test("startChat / createGroup / members / rename / leave / markRead / typing / p
     await waitFor(() => s.fake.wsSent.some((m) => m.action === "user_typing" && m.data.channel_id === "c_town"));
     await s.conn.leaveChat("c_priv"); assert.equal(s.fake.reqs(/^DELETE \/channels\/c_priv\/members\/u_me/).length, 1);
     await s.conn.leaveChat("c_dm"); assert.deepEqual(s.fake.reqs(/PUT \/users\/u_me\/preferences/)[0].body[0], { user_id: "u_me", category: "direct_channel_show", name: "u_bob", value: "false" });
-    const p = await s.conn.getProfile(); assert.deepEqual([p.displayName, p.handle], ["Meee", "@me"]); assert.ok(p.avatar);
+    const p = await s.conn.getProfile(); assert.deepEqual([p.displayName, p.handle], ["Meee", "@me"]); assert.equal(s.conn.accountName(), "@me", "account list name (#130)"); assert.ok(p.avatar);
     await s.conn.updateProfile({ displayName: "New", about: "Dr." });
     assert.deepEqual(s.fake.reqs(/PUT \/users\/me\/patch/)[0].body, { nickname: "New", position: "Dr." });
     const p2 = await s.conn.updateProfile({ avatar: null }); assert.equal(p2.avatar, undefined);

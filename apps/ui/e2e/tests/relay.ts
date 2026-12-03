@@ -78,7 +78,7 @@ export default [
     await settings(t, "Sync devices"); await t.waitSel("#sync-panel");
     await t.ok("no jargon outside Advanced", `(()=>{const p=document.querySelector('#sync-panel').cloneNode(true); p.querySelector('#sync-advanced')?.remove(); return !/\\b(group|listen\\w*|proxy|ledger|relay|HLC)\\b/i.test(p.textContent)})()`);
     await t.ev(`document.querySelector('#sync-advanced').open = true`);
-    await t.ok("switch: Let my other devices send as this account (off by default)", `(()=>{const i=document.querySelector('[data-proxy="mm-1"]'); return !!i && !i.checked && /Let my other devices send as this account/.test(i.closest('label').textContent)})()`);
+    await t.ok("switch: Let my other devices send as this account (on by default, #126; the mock's Mattermost is turned off, so it asks)", `(()=>{const w=document.querySelector('[data-proxy="wa-1"]'), i=document.querySelector('[data-proxy="mm-1"]'); return !!w && w.checked && !!i && !i.checked && /Let my other devices send as this account/.test(i.closest('label').textContent)})()`);
   }),
 
   test("phone width: relayed / archive / ask states fit, the status row wraps, the composer hint and Ask button are inside the screen", async (t) => {

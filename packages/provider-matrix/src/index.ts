@@ -1035,6 +1035,8 @@ class MatrixConnector implements Connector {
     } catch { return undefined; }
   }
 
+  /** Account list name: the Matrix ID (@user:server). */
+  accountName() { return this.me || undefined; }
   async getProfile(): Promise<Profile> {
     const c = this.client; if (!c) throw new Error("not connected");
     const info = await c.getProfileInfo(this.me);

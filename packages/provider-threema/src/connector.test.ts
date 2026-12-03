@@ -37,6 +37,7 @@ test("login form validates, checks secret + registered key, stores sealed 0600",
   assert.ok(!existsSync(join(s.dir, "threema-session.json")));
   await s.conn.submitLogin(form.promptId, ok);
   await waitFor(s.connected);
+  assert.equal(s.conn.accountName?.(), GW, "account list name: the Gateway ID (#130)");
   const f = join(s.dir, "threema-session.json");
   assert.equal(statSync(f).mode & 0o777, 0o600); assert.equal(statSync(join(s.dir, "threema.key")).mode & 0o777, 0o600);
   assert.ok(!readFileSync(f, "utf8").includes(SECRET));

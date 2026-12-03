@@ -155,6 +155,22 @@ export default [
     await t.shot("media_gallery");
   }),
 
+  test("shared media: a WhatsApp HD picture saved as two messages counts and shows once (#128)", async (t) => {
+    await t.open(MEDIA);
+    await t.ev(`(()=>{ const pic = (w, h, thumb) => [{ id: 'hdp' + w, kind: 'image', mime: 'image/jpeg', width: w, height: h, ...(thumb ? { thumbnailDataUrl: 'data:image/gif;base64,R0lGODlhAQABAAAAACw=' } : {}) }];
+      const sd = window.__mockInject('wa-1:anna', 'Anna Becker', ''), hd = window.__mockInject('wa-1:anna', 'Anna Becker', '');
+      sd.attachments = pic(1200, 1600, true); hd.attachments = pic(3000, 4000, false); hd.time = new Date(Date.parse(sd.time) + 3000).toISOString(); })()`);
+    await t.ev(`document.querySelector('button.icon[title="Chat info"]').click()`);
+    await t.waitSel('[data-act="show-all-media"]');
+    await t.eq("the sidebar counts the pair once", `document.querySelector('[data-act="show-all-media"]').textContent`, "Show all (137)");
+    await t.click('[data-act="show-all-media"]'); await t.waitSel(".mgal .mgcell:not(.mgskel)");
+    await t.eq("so does the gallery tab", `document.querySelector('.mgtabs [data-tab=media]').textContent`, "Photos & videos137");
+    await t.ev(`(()=>{const s=document.querySelector('.mgscroll'); s.scrollTop=s.scrollHeight})()`);
+    await t.waitFor(`document.querySelectorAll('.mgal .mgcell:not(.mgskel)').length>=118`, { desc: "second page" });
+    await t.ev(`(()=>{const s=document.querySelector('.mgscroll'); s.scrollTop=s.scrollHeight})()`);
+    await t.waitFor(`document.querySelectorAll('.mgal .mgcell:not(.mgskel)').length===137`, { desc: "every page, the pair once" });
+  }),
+
   test("media gallery: files (middle ellipsis keeps the extension), links, voice", async (t) => {
     await t.open(MEDIA); await openGallery(t, "files");
     await t.waitSel(".mgrow.filerow2");

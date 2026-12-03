@@ -4,11 +4,11 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { join } from "node:path";
 import type { Capabilities, Chat, Connector, Contact, CoreEvent, HistoryQuery, Message, OutgoingMessage, ProviderFactory } from "@unimsg/core";
 import { COOKIES, IgError, WebClient, parseSession, type Session } from "./web.js";
-import type { Op } from "./ops.js";
-import { contact, edges, isoMs, mapMessage, mapThread, reactions, type MediaRef, type Person } from "./map.js";
+import { UNSEND_OP, type Op } from "./ops.js";
+import { contact, edges, isoMs, mapMessage, mapThread, marks, reactions, type Marks, type MediaRef, type Person } from "./map.js";
 
 export const CAPABILITIES: Capabilities = {
-  spaces: false, reactions: true, edits: false, deletes: false, replies: true, attachments: false, typing: false, readReceipts: true, markRead: true, backfill: true, avatars: true, e2ee: false,
+  spaces: false, reactions: true, edits: false, deletes: true, replies: true, attachments: false, typing: false, readReceipts: true, receiptDetails: true, markRead: true, backfill: true, avatars: true, e2ee: false,
   voiceNotes: false, location: false, contactCards: false, polls: false, events: false, startChat: false, createGroup: false, manageMembers: false, renameChat: false, leaveChat: false, block: false, profile: {}, privacy: false, refreshChat: false, sync: false,
 };
 const SESSION_FILE = "instagram-session.json", IDS_FILE = "instagram-ids.json", STATE_FILE = "instagram-sync.json";
@@ -25,7 +25,10 @@ class InstagramConnector implements Connector {
   private session?: Session; private web?: WebClient; private me = "";
   private people = new Map<string, Person>(); private threads = new Map<string, { chat: Chat; key: string; people: Person[] }>();
   private media = new Map<string, MediaRef>(); private cursors = new Map<string, string>(); private seen = new Map<string, string>(); // `chat|message` -> its reactions
-  private mine = new Map<string, number>(); private readTo = new Map<string, number>();
+  // my messages not yet seen by everyone (`chat|message` -> time) and the others' "seen up to" marks per chat: both kept in STATE_FILE,
+  // so what was read while UniChat was off still turns into receipts
+  private mine = new Map<string, number>(); private marks = new Map<string, Marks>(); private dirty = false;
+  private known = new Map<string, { at: number; me: boolean }>(); // `chat|message` -> when, mine? (to tell a message unsent elsewhere)
   private lastTs: Record<string, number> = {}; private fresh = true;
   private stopped = true; private loopId = 0; private wake?: () => void; private promptN = 0; private lastState = "";
   private accountId: string; private dataDir: string;
@@ -37,7 +40,8 @@ class InstagramConnector implements Connector {
     this.stopped = false; this.lastState = "";
     for (const f of OLD_FILES) rmSync(join(this.dataDir, f), { force: true });
     const s = this.read<Session>(SESSION_FILE), ok = s && parseSession(JSON.stringify(s.cookies ?? {}), String(s.ua ?? ""));
-    const st = this.read<{ lastTs: Record<string, number> }>(STATE_FILE); this.lastTs = st?.lastTs ?? {}; this.fresh = !st;
+    const st = this.read<{ lastTs: Record<string, number>; marks?: Record<string, Marks>; mine?: [string, number][] }>(STATE_FILE); this.lastTs = st?.lastTs ?? {}; this.fresh = !st;
+    this.marks = new Map(Object.entries(st?.marks ?? {})); this.mine = new Map(Array.isArray(st?.mine) ? st.mine.filter((x) => typeof x?.[0] === "string" && typeof x[1] === "number") : []);
     if (!ok) { this.state("needs-login"); this.prompt(); return; }
     this.begin(ok);
   }
@@ -57,7 +61,7 @@ class InstagramConnector implements Connector {
   // ---------------------------------------------------------------- files (the session is a secret: private, atomic, never logged)
   private read<T>(n: string): T | undefined { try { const f = join(this.dataDir, n); return existsSync(f) ? (JSON.parse(readFileSync(f, "utf8")) as T) : undefined; } catch { return undefined; } }
   private save(n: string, v: unknown) { try { mkdirSync(this.dataDir, { recursive: true, mode: 0o700 }); const f = join(this.dataDir, n), t = f + ".tmp"; writeFileSync(t, JSON.stringify(v), { mode: 0o600 }); chmodSync(t, 0o600); renameSync(t, f); } catch { /* a full disk must not end the session */ } }
-  private wipe() { for (const n of [SESSION_FILE, STATE_FILE]) rmSync(join(this.dataDir, n), { force: true }); this.lastTs = {}; this.fresh = true; this.threads.clear(); this.people.clear(); this.media.clear(); this.seen.clear(); this.cursors.clear(); }
+  private wipe() { for (const n of [SESSION_FILE, STATE_FILE]) rmSync(join(this.dataDir, n), { force: true }); this.lastTs = {}; this.fresh = true; this.mine.clear(); this.marks.clear(); this.threads.clear(); this.people.clear(); this.media.clear(); this.seen.clear(); this.cursors.clear(); this.known.clear(); }
 
   // ---------------------------------------------------------------- sign-in
   private prompt(error?: string) {
@@ -110,10 +114,11 @@ class InstagramConnector implements Connector {
       for (const n of (await this.thread(t.id)).nodes.reverse()) this.deliver(t.id, n, since);
       this.lastTs[t.id] = t.at;
     }
-    if (changed) { this.fresh = false; this.save(STATE_FILE, { lastTs: this.lastTs }); this.emit({ type: "chats-changed", data: {} }); }
+    if (changed || this.dirty) { this.fresh = false; this.saveState(); } if (changed) this.emit({ type: "chats-changed", data: {} });
   }
+  private saveState() { this.dirty = false; this.save(STATE_FILE, { lastTs: this.lastTs, marks: Object.fromEntries(this.marks), mine: [...this.mine] }); }
   private deliver(chatId: string, n: any, since: number) {
-    const r = mapMessage(n, chatId, this.me, this.people); if (!r) return;
+    const r = this.map(chatId, n); if (!r) return;
     const k = `${chatId}|${r.message.id}`, rx = JSON.stringify(r.message.reactions ?? []), old = this.seen.get(k); this.remember(chatId, r, rx);
     if (old !== undefined) { if (old !== rx) this.emit({ type: "message-update", data: { chatId, messageId: r.message.id, patch: { reactions: r.message.reactions ?? [] } } }); return; }
     const at = Date.parse(r.message.time); if (at <= since) return;
@@ -121,19 +126,29 @@ class InstagramConnector implements Connector {
   }
   private remember(chatId: string, r: { message: Message; media: Map<string, MediaRef> }, rx = JSON.stringify(r.message.reactions ?? [])) {
     this.seen.set(`${chatId}|${r.message.id}`, rx); bound(this.seen, 10_000);
+    this.known.set(`${chatId}|${r.message.id}`, { at: Date.parse(r.message.time), me: r.message.fromMe }); bound(this.known, 10_000);
     for (const [a, m] of r.media) this.media.set(`${chatId}|${r.message.id}|${a}`, m); bound(this.media, 5000);
-    if (r.message.fromMe) { this.mine.set(`${chatId}|${r.message.id}`, Date.parse(r.message.time)); bound(this.mine, 2000); }
+    if (r.message.fromMe) this.mark(chatId, r.message.id, Date.parse(r.message.time));
   }
-  /** "Seen up to" marks of the others: a read receipt for each of my messages up to there. */
+  private map(chatId: string, n: any) { return mapMessage(n, chatId, this.me, this.people, this.marks.get(chatId)); }
+  private mark(chatId: string, id: string, at: number) { const k = `${chatId}|${id}`; if (!at || this.mine.get(k) === at) return; this.mine.set(k, at); bound(this.mine, 2000); this.dirty = true; }
+  /** "Seen up to" marks of the others: a read receipt for each of my messages they passed since last time (also across restarts, as both are kept).
+   *  The mapping covers messages loaded later; my messages everyone has seen are forgotten. Instagram's own client shows "Seen" from the same marks,
+   *  but whether the thread query carries them as the inbox does, and that they move as someone reads, was only tried against the fake. */
   private receipts(chatId: string, list: any) {
-    for (const x of Array.isArray(list) ? list : []) {
-      const by = String(x?.participant_fbid ?? ""), to = Number(x?.watermark_timestamp_ms ?? 0); if (!by || by === this.me || !to) continue;
-      const k = `${chatId}|${by}`, from = this.readTo.get(k) ?? 0; if (to <= from) continue; this.readTo.set(k, to); bound(this.readTo, 2000);
+    const now = marks(list), old = this.marks.get(chatId) ?? {}, next = { ...old };
+    for (const [by, to] of Object.entries(now)) {
+      const from = old[by] ?? 0; if (by === this.me || to <= from) continue; next[by] = to; this.dirty = true;
       for (const [m, at] of this.mine) if (m.startsWith(chatId + "|") && at > from && at <= to) this.emit({ type: "receipt", data: { chatId, messageId: m.slice(chatId.length + 1), status: "read", by, ...(isoMs(to) ? { at: isoMs(to)! } : {}) } });
     }
+    this.marks.set(chatId, next); bound(this.marks, 2000);
+    const others = this.threads.get(chatId)?.people.filter((p) => p.fbid !== this.me), low = others?.length ? Math.min(...others.map((p) => next[p.fbid] ?? 0)) : 0;
+    if (low) for (const [m, at] of this.mine) if (m.startsWith(chatId + "|") && at <= low) { this.mine.delete(m); this.dirty = true; }
   }
 
   // ---------------------------------------------------------------- read
+  /** Account list name: my @username, once a thread listed me among its people (the session itself only carries a numeric id). */
+  accountName() { const u = this.me ? this.people.get(this.me)?.username : undefined; return u ? "@" + u : undefined; }
   async spaces() { return []; }
   async chats(): Promise<Chat[]> { if (!this.threads.size) await this.inbox(); return [...this.threads.values()].map((t) => t.chat); }
   /** A page of a chat, newest first as Instagram sends it. */
@@ -144,9 +159,22 @@ class InstagramConnector implements Connector {
     if (th.viewer?.interop_messaging_user_fbid) this.me = String(th.viewer.interop_messaging_user_fbid);
     const list = edges(th.slide_messages); for (const e of list) if (typeof e.cursor === "string") this.cursors.set(`${chatId}|${e.node.message_id ?? e.node.id}`, e.cursor); bound(this.cursors, 10_000);
     for (const e of list) { const u = e.node.sender?.user_dict, f = String(e.node.sender_fbid ?? ""); if (u && f && !this.people.has(f)) this.people.set(f, { fbid: f, name: u.full_name || u.username || "Instagram user", ...(u.username ? { username: u.username } : {}), ...(u.profile_pic_url ? { pic: u.profile_pic_url } : {}) }); }
-    for (const e of list) if (String(e.node.sender_fbid) === this.me) this.mine.set(`${chatId}|${e.node.message_id ?? e.node.id}`, Number(e.node.timestamp_ms)); bound(this.mine, 2000); // (not "seen": poll() still has to deliver them)
+    for (const e of list) if (String(e.node.sender_fbid) === this.me) this.mark(chatId, String(e.node.message_id ?? e.node.id), Number(e.node.timestamp_ms)); // (not "seen": poll() still has to deliver them)
     this.receipts(chatId, th.slide_read_receipts);
-    return { nodes: list.map((e) => e.node), more: th.slide_messages?.page_info?.has_next_page === true };
+    const nodes = list.map((e) => e.node), more = th.slide_messages?.page_info?.has_next_page === true; this.gone(chatId, nodes, more);
+    return { nodes, more };
+  }
+  /** An unsent message (by anyone, also from another device) is simply no longer listed: one known between the oldest and the newest of a page
+   *  Instagram returned, but not on it, is shown as deleted. Only judged inside the page, so a message just sent that Instagram does not list yet stays. */
+  private gone(chatId: string, nodes: any[], more: boolean) {
+    const ts = nodes.map((n) => Number(n?.timestamp_ms)).filter((n) => Number.isFinite(n) && n > 0); if (!ts.length) return;
+    const hi = Math.max(...ts), lo = more ? Math.min(...ts) : -Infinity, ids = new Set(nodes.map((n) => String(n.message_id ?? n.id))), p = chatId + "|";
+    for (const [k, v] of this.known) if (k.startsWith(p) && v.at > lo && v.at < hi && !ids.has(k.slice(p.length))) this.dropped(chatId, k.slice(p.length));
+  }
+  private dropped(chatId: string, messageId: string) {
+    const k = `${chatId}|${messageId}`; this.known.delete(k); this.seen.delete(k); this.mine.delete(k);
+    for (const m of this.media.keys()) if (m.startsWith(k + "|")) this.media.delete(m);
+    this.emit({ type: "message-update", data: { chatId, messageId, patch: { deleted: true, text: "" } } });
   }
   async history(chatId: string, q: HistoryQuery): Promise<Message[]> {
     const want = Math.max(1, Math.min(q.limit, 60)), out: Message[] = []; let after = q.beforeMessageId ? this.cursors.get(`${chatId}|${q.beforeMessageId}`) : undefined;
@@ -155,7 +183,7 @@ class InstagramConnector implements Connector {
       const t = await this.thread(chatId, after); if (!t.nodes.length) break;
       for (const n of t.nodes) {
         const id = String(n.message_id ?? n.id); if (skip) { if (id === skip) skip = undefined; continue; }
-        const r = mapMessage(n, chatId, this.me, this.people); if (!r) continue; this.remember(chatId, r); out.push(r.message);
+        const r = this.map(chatId, n); if (!r) continue; this.remember(chatId, r); out.push(r.message);
       }
       const end = t.nodes[t.nodes.length - 1]; after = this.cursors.get(`${chatId}|${end.message_id ?? end.id}`); if (!t.more || !after) break;
     }
@@ -167,7 +195,7 @@ class InstagramConnector implements Connector {
   }
   async downloadAttachment(chatId: string, messageId: string, attachmentId: string) {
     const k = `${chatId}|${messageId}|${attachmentId}`; let ref = this.media.get(k); const c = this.cursors.get(`${chatId}|${messageId}`);
-    const again = async () => { this.media.delete(k); for (const n of (await this.thread(chatId)).nodes) { const r = mapMessage(n, chatId, this.me, this.people); if (r) this.remember(chatId, r); } return this.media.get(k); };
+    const again = async () => { this.media.delete(k); for (const n of (await this.thread(chatId)).nodes) { const r = this.map(chatId, n); if (r) this.remember(chatId, r); } return this.media.get(k); };
     if (!ref) ref = await again();
     if (!ref) throw new Error(c ? "This file's address has expired. Open the chat again and retry." : "This attachment is no longer available from Instagram.");
     try { const d = await this.need().download(ref.url); return { data: d.data, mime: d.mime.startsWith("application/") ? ref.mime : d.mime }; }
@@ -187,6 +215,7 @@ class InstagramConnector implements Connector {
     const r = d?.xig_direct_text_send_with_slide_messaging_response, id = r?.message_id ?? r?.id; if (!id) throw new Error("Instagram did not confirm the message. Check the chat before you send it again.");
     const m: Message = { id: String(id), chatId, accountId: this.accountId, sender: "Me", senderId: this.me, text: msg.text, time: isoMs(r.timestamp_ms) ?? new Date().toISOString(), fromMe: true, status: "sent", ...(msg.replyToMessageId ? { replyTo: { messageId: msg.replyToMessageId } } : {}) };
     this.remember(chatId, { message: m, media: new Map() }); const at = Date.parse(m.time); if (at > (this.lastTs[chatId] ?? 0)) this.lastTs[chatId] = at;
+    if (!this.fresh) this.saveState(); // remembered even if UniChat is closed before the next poll
     return m;
   }
   async react(chatId: string, messageId: string, emoji: string | null): Promise<void> {
@@ -196,6 +225,15 @@ class InstagramConnector implements Connector {
     if (emoji) { const x = list.find((r) => r.emoji === emoji); if (x) { x.senderIds.push(this.me); x.mine = true; } else list.push({ emoji, senderIds: [this.me], mine: true }); }
     const out = list.map(({ mine, ...r }) => ({ ...r, ...(mine ? { mine } : {}) }));
     this.seen.set(`${chatId}|${messageId}`, JSON.stringify(out)); this.emit({ type: "message-update", data: { chatId, messageId, patch: { reactions: out } } });
+  }
+  /** Unsend: gone for everyone (Instagram has no "delete for me"). Request as mautrix-meta sends it, see UNSEND_OP in ops.ts. */
+  async delete(chatId: string, messageId: string): Promise<void> {
+    if (this.known.get(`${chatId}|${messageId}`)?.me === false) throw new Error("Only your own messages can be unsent on Instagram.");
+    if (!this.threads.has(chatId)) await this.inbox();
+    const key = this.threads.get(chatId)?.key; if (!key) throw new Error("Instagram did not list this chat; open it once and try again.");
+    const d = await this.need().gql<any>(UNSEND_OP, { message_id: messageId, send_data: { thread_id: key } }); // the chat's thread_id (its "key"), not the thread_fbid we use as chat id: as instagram.com sends it
+    if (d?.direct_unsend_message !== true) throw new Error("Instagram did not unsend the message.");
+    this.dropped(chatId, messageId);
   }
   async markRead(chatId: string, upToMessageId: string): Promise<void> {
     if (!this.threads.has(chatId)) await this.inbox();

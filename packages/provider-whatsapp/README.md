@@ -202,6 +202,26 @@ Root cause inside Baileys is unknown (`UNIMSG_DEBUG=1` prints the error name and
   Kept as `StoredChat.ephemeral` / `ephemeralOf(chatId)` and reported as `Chat.disappearing`; incoming messages carry `Message.expiresIn` (contextInfo.expiration). `setDisappearing(chatId, seconds)` (24 h / 7 d / 90 d / off; groups via `groupToggleEphemeral`, DMs via `disappearingMessagesInChat`) is fake-socket tested only, NOT verified live. While it is > 0 every send (text, media, replies, polls, contacts, locations) passes
   `ephemeralExpiration` so the message carries the chat's timer. Events and poll votes (relayed by hand) do not carry it. This connector never deletes messages when they expire.
 
+## Albums (#125; offline-tested only, NOT verified live)
+WhatsApp sends pictures / videos sent together as a parent `albumMessage` (expected counts, maybe a quote) plus one message per picture whose
+`messageContextInfo.messageAssociation` is `MEDIA_ALBUM` with the parent's key (also accepted wrapped in `associatedChildMessage`).
+- **Receive** (`foldAlbum`, `album.ts`): one UniChat message per album. Its **id is the parent's WhatsApp id**, its attachments are the pictures in
+  `messageIndex` order (else order of arrival), each **attachment id = that picture's WhatsApp id** (`<id>.hd` after its HD copy is folded in). Text = the
+  pictures' captions in order. Quote: the parent's, else a picture's. Works in any order of arrival: the first picture creates the message (one
+  `message` event, one unread), later ones patch `attachments`/`text`. A parent that arrives after its pictures only stores its quote (`MessagePatch`
+  has no `replyTo`, so the UI shows it after a reload). A placeholder with the parent's id (did not decrypt) is filled by the pictures. A picture from
+  another sender, or one already shown on its own (older cache, a placeholder that got its content later), stays a message of its own.
+- **Id mapping**: `StoredMsg.parts` keeps every picture's WhatsApp id; `Store.find` resolves a picture's id to its album, so incoming reactions,
+  replies (`replyTo.messageId` becomes the album id), receipts, pins and caption edits that name one picture land on the album, and events are
+  emitted under the album id. A delete for everyone of one picture removes that picture (the album is deleted with its last one; the id keeps
+  finding it). Outgoing: react / pin / quote / edit address the **first picture** (edit: the picture carrying the caption), read receipts go to every
+  picture and the parent, delete revokes every picture and the parent, a media re-upload asks for that picture's own message.
+- **Send**: two or more pictures / videos (not GIFs) in one send go out as an album: the parent (`generateWAMessageFromContent`, quote in its
+  contextInfo) relayed first, then every picture built by Baileys' `generateWAMessage` (as `sendMessage` does) with the association added and
+  relayed. The caption is on the first picture, the quote also on the first picture so clients that do not group albums still show it. Other parts
+  (files, audio, text) are sent as before. OFF by default until it has been seen on a real phone; opt-in: `UNIMSG_WA_ALBUM_SEND=1`. Baileys 6.7.24 has no album API, so this recipe is ours: whether
+  WhatsApp clients group it and where they show the quote is not verified on a real account.
+
 ## Limitations / TODO
 - Media thumbnails/duration on upload need Baileys' optional deps (`sharp` or `jimp`); not added.
 - No contacts/locations send or receive (shown as placeholder text), no forward, no mute/archive writes, no group admin ops.

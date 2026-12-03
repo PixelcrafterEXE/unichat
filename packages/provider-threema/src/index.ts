@@ -270,6 +270,8 @@ class ThreemaConnector implements Connector {
   }
 
   // ---------------------------------------------------------------- read
+  /** Account list name: the Gateway ID (*XXXXXXX). */
+  accountName() { return this.session?.gatewayId || undefined; }
   async spaces() { return []; }
   async chats(): Promise<Chat[]> {
     const out: Chat[] = [];

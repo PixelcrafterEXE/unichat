@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { Account, Attachment, Capabilities, Chat, Contact, Message, ProviderInfo, Space } from "./types";
 import { Play, FolderInput, RotateCcw, GitMerge, Unlink, Star, Clock3, Info, RefreshCw, Ban, LogOut, UserMinus, UserPlus, Pencil, Bell, BellOff, FileText, ImageIcon, Lock, MapPin, Plus, Search, Trash2, X } from "./icons";
 import { capsOf } from "./types";
+import { withoutHdTwins } from "./hdpairs";
 import { PinnedList, usePins } from "./Pins";
 import { acctStatus, viaNote } from "./relay";
 import { focusAccount, settingsNav } from "./StatusDots";
@@ -117,7 +118,9 @@ export function ContactPanel({ place, merge, onMerge, chat, caps, messages, mute
     core.call("members", { chatId: chat.id }).then((m: Contact[]) => setMembers(m ?? []), () => setMembers([])).finally(() => setLoading(false));
   }, [chat.id, reloadKey]);
   const dm = chat.kind === "dm"; const person = dm ? members[0] : undefined;
-  const all = (() => { const seen = new Set<string>(), out: Message[] = []; for (const m of [...(archived?.messages ?? []), ...messages]) { const k = (m.chatId ?? chat.id) + "|" + m.id; if (!seen.has(k)) { seen.add(k); out.push(m); } } return out.sort((a, b) => a.time.localeCompare(b.time)); })();
+  // the loaded messages without the second copy of a WhatsApp HD pair, like the conversation and the backend's chatMedia (hdpairs.ts)
+  const loaded = withoutHdTwins([...messages].sort((a, b) => a.time.localeCompare(b.time)), (cid) => (merge?.members.find((c) => c.id === cid) ?? chat).provider);
+  const all = (() => { const seen = new Set<string>(), out: Message[] = []; for (const m of [...(archived?.messages ?? []), ...loaded]) { const k = (m.chatId ?? chat.id) + "|" + m.id; if (!seen.has(k)) { seen.add(k); out.push(m); } } return out.sort((a, b) => a.time.localeCompare(b.time)); })();
   const pinCaps = !!caps?.pinMessages || !!merge?.members.some((c) => capsOf(merge.accounts.find((x) => x.id === c.accountId), merge.providers, c.provider)?.pinMessages);
   const pinSec = <PinnedList pins={usePins(chat.id, messages, pinCaps)} canUnpin={pinCaps} onJump={onJump} />;
   const media = all.flatMap((m) => (m.deleted ? [] : m.attachments ?? []).filter((a) => a.kind === "image" || a.kind === "video").map((a) => ({ m, a }))).slice(-15).reverse();

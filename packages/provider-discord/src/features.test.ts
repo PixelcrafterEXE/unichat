@@ -63,7 +63,7 @@ test("own profile: bot (name + avatar), user (name + about + avatar), limits and
   const bot = await setup(factory);
   try {
     await bot.loaded(); const F = bot.fake;
-    const p = await bot.conn.getProfile(); assert.equal(p.displayName, "Me Myself"); assert.equal(p.handle, "@meuser"); assert.equal(F.reqs(/\/profile/).length, 0, "bots never ask for a bio");
+    const p = await bot.conn.getProfile(); assert.equal(p.displayName, "Me Myself"); assert.equal(p.handle, "@meuser"); assert.equal(bot.conn.accountName(), "@meuser", "account list name (#130)"); assert.equal(F.reqs(/\/profile/).length, 0, "bots never ask for a bio");
     await bot.conn.updateProfile({ displayName: "NewBot" });
     assert.deepEqual(F.reqs(/PATCH \/users\/@me$/).pop()!.body, { username: "NewBot" });
     await bot.conn.updateProfile({ avatar: png }); assert.match(F.reqs(/PATCH \/users\/@me$/).pop()!.body.avatar, /^data:image\/png;base64,/);

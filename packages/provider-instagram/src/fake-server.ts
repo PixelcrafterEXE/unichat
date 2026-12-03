@@ -1,7 +1,7 @@
 // In-process stand-in for the few instagram.com pages and requests we use. 127.0.0.1 only; invented people; shapes as recorded (see map.ts).
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
-import { OPS } from "./ops.js";
+import { OPS, UNSEND_OP } from "./ops.js";
 
 export interface FakeMsg { id: string; from: string; ts: number; text?: string; content?: any; type?: string; reactions?: { reaction: string; sender_fbid: string }[]; replyTo?: string }
 export const ME = "900", ANNA = "901", BEN = "902";
@@ -46,6 +46,7 @@ export class FakeIG {
     if (name === "IGDMessageListOffMsysQuery") { const t = th(v.id)!; return json({ data: { fetch__SlideThread: { id: t.id, as_ig_direct_thread: { id: t.id, slide_messages: this.page(t, v.after, v.first, true) } } } }); }
     if (name === "IGDirectTextSendMutation") { const t = th(v.ig_thread_igid)!, m: FakeMsg = { id: "mid.sent" + t.msgs.length, from: ME, ts: Date.now(), text: v.text.sensitive_string_value, ...(v.reply_to_message_id ? { replyTo: v.reply_to_message_id } : {}) }; t.msgs.push(m); return json({ data: { xig_direct_text_send_with_slide_messaging_response: { message_id: m.id, id: m.id, timestamp_ms: String(m.ts) } } }); }
     if (name === "IGDirectReactionSendMutation") { const m = th(v.input.thread_id)!.msgs.find((x) => x.id === v.input.message_id)!; m.reactions = (m.reactions ?? []).filter((r) => r.sender_fbid !== ME); if (v.input.reaction_status === "created") m.reactions.push({ reaction: v.input.emoji, sender_fbid: ME }); return json({ data: { xig_direct_reaction_send_with_slide_messaging_response: { success: true } } }); }
+    if (name === UNSEND_OP) { const t = this.threads.find((x) => x.key === v.send_data.thread_id); if (!t) return json({ errors: [{ message: "no such thread" }] }); const i = t.msgs.findIndex((x) => x.id === v.message_id); if (i < 0 || t.msgs[i]!.from !== ME) return json({ data: { direct_unsend_message: false } }); t.msgs.splice(i, 1); return json({ data: { direct_unsend_message: true } }); } // as recorded on instagram.com (2026-12-03): thread_id is the thread's key, not its fbid
     if (name === "useIGDMarkThreadAsReadMutation") { const t = this.threads.find((x) => x.key === v.metadata.ig_thread_igid)!; t.read[ME] = Date.now(); return json({ data: { xig_direct_item_seen_mutation_with_slide_messaging_response: { __typename: "XFBSlideReadReceipt" } } }); }
     json({ errors: [{ message: "unknown" }] });
   }

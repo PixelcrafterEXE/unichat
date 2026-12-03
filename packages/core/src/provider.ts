@@ -343,6 +343,12 @@ export interface Connector {
   vote?(chatId: string, messageId: string, optionIds: string[]): Promise<void>;
   /** Leave a community/space (its channels disappear from chats()); emit spaces-changed + chats-changed. */
   leaveSpace?(spaceId: string): Promise<void>;
+  /**
+   * How this account is known on the network, for naming it in the account list: user name / handle, phone number or e-mail (not the
+   * display name). From what the connector already has in memory, no network call; undefined = not known (yet). Asked after "connected"
+   * and on chats-changed while the account still has an automatic label; a name the user set is never replaced.
+   */
+  accountName?(): string | undefined;
   /** The account's own profile (name / about / picture) as the network has it. */
   getProfile?(): Promise<Profile>;
   /** Change own profile fields (only those allowed by capabilities.profile); resolves with the new profile. */

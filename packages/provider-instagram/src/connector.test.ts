@@ -7,6 +7,7 @@ import factory from "./index.js";
 import { ANNA, BEN, FakeIG, ME } from "./fake-server.js";
 import { COOKIE, setup, waitFor } from "./helpers.js";
 import { mapMessage } from "./map.js";
+import { OPS, UNSEND_OP } from "./ops.js";
 import { parseSession, cdnAllowed } from "./web.js";
 
 const up = async (o: Parameters<typeof setup>[1] = {}) => { const s = await setup(factory, o); await waitFor(s.connected, 5000, "connected"); return s; };
@@ -27,7 +28,8 @@ test("chats: names, group, muted, unread counts; members; avatar without the ses
   assert.equal(Buffer.from((await s.conn.avatar({ kind: "chat", id: "500" })).data).toString(), "JPEG"); await s.close();
 });
 test("history: newest page in order, older pages by position, also after a restart without one", async () => {
-  const s = await up(); const h = await s.conn.history("500", { limit: 20 });
+  const s = await up(); await s.conn.chats(); assert.equal(s.conn.accountName(), undefined, "the chat list does not name me (#130)");
+  const h = await s.conn.history("500", { limit: 20 }); assert.equal(s.conn.accountName(), "@me", "my own messages carry my @username");
   assert.equal(h.length, 20); assert.equal(h.at(-1).text, "unread one"); assert.equal(h[0].text, "old 26"); assert.equal(h.find((m: any) => m.fromMe).sender, "Me");
   const h2 = await s.conn.history("500", { limit: 20, beforeMessageId: h[0].id }); assert.equal(h2.at(-1).text, "old 25"); assert.equal(h2.length, 20);
   s.conn.cursors.clear(); assert.equal((await s.conn.history("500", { limit: 5, beforeMessageId: h[0].id })).at(-1).text, "old 25");
@@ -43,6 +45,22 @@ test("polling: nothing is delivered at first; new messages once, own ones too; r
   await waitFor(() => s.of("message-update").length === 1); assert.deepEqual(s.of("message-update")[0].patch.reactions, [{ emoji: "🔥", senderIds: [ANNA] }]); assert.equal(s.of("message").length, 2, "the log line is no message");
   await s.close();
 });
+test("read status: own messages from any device and after a restart; in groups who has seen them", async () => {
+  const s = await up(), own = (await s.conn.history("500", { limit: 20 })).filter((m: any) => m.fromMe);
+  assert.ok(own.length && own.every((m: any) => m.status === "read" && m.receipts.map((r: any) => r.id).join() === ANNA), "older own messages: seen by Anna");
+  const t = s.fake.threads[0]!, now = Date.now(); t.msgs.push({ id: "mid.phone", from: ME, ts: now, text: "from my phone" }); t.read[ANNA] = now + 10; // sent and seen before UniChat looked
+  await waitFor(() => s.of("message").some((m) => m.id === "mid.phone")); const p = s.of("message").find((m) => m.id === "mid.phone");
+  assert.equal(p.status, "read"); assert.deepEqual(p.receipts, [{ id: ANNA, read: new Date(now + 10).toISOString() }]);
+  const m = await s.conn.send("500", { text: "later" }); await s.conn.stop(); t.read[ANNA] = Date.now() + 1000; // seen while UniChat was off
+  const s2 = await up({ dir: s.dir, fake: s.fake }); await waitFor(() => s2.of("receipt").some((r) => r.messageId === m.id && r.by === ANNA && r.status === "read"), 5000, "receipt after restart");
+  const g = s.fake.threads[1]!, at = Date.now() + 5000; g.msgs.push({ id: "mid.g2", from: ME, ts: at, text: "who reads" }); g.read[ANNA] = at + 1;
+  await waitFor(() => s2.of("message").some((x) => x.id === "mid.g2")); const gm = s2.of("message").find((x) => x.id === "mid.g2");
+  assert.equal(gm.status, "read"); assert.deepEqual(gm.receipts.map((r: any) => r.id), [ANNA], "Ben has not seen it");
+  g.read[BEN] = at + 2; await waitFor(() => s2.of("receipt").some((r) => r.messageId === "mid.g2" && r.by === BEN)); assert.equal(s2.conn.mine.has("501|mid.g2"), false, "forgotten once everyone has seen it");
+  const people = new Map(), n = { message_id: "x", sender_fbid: ME, timestamp_ms: "1780000000000" };
+  assert.deepEqual([mapMessage(n, "c", ME, people, { [ANNA]: 1779999999999, [ME]: 1790000000000 })!.message.status, mapMessage(n, "c", ME, people, { [ANNA]: 1780000000000 })!.message.status], ["sent", "read"], "my own mark is no receipt");
+  await s2.close();
+});
 test("restart: only what came meanwhile is delivered", async () => {
   const s = await up(); await new Promise((r) => setTimeout(r, 120)); await s.conn.stop();
   s.fake.threads[1]!.msgs.push({ id: "mid.off", from: BEN, ts: Date.now(), text: "while off" });
@@ -56,6 +74,22 @@ test("send text and a reply, react and take it back, mark as read; files are ref
   await s.conn.react("500", "mid.new", "❤️"); await s.conn.react("500", "mid.new", null); const u = s.of("message-update").map((x) => x.patch.reactions); assert.deepEqual(u[0], [{ emoji: "❤️", senderIds: [ME], mine: true }]); assert.deepEqual(u.at(-1), []);
   await s.conn.markRead("500", "mid.new"); assert.equal(s.fake.calls.at(-1)!.name === "useIGDMarkThreadAsReadMutation" || s.fake.calls.some((x) => x.name === "useIGDMarkThreadAsReadMutation" && x.vars.metadata.ig_thread_igid === s.fake.threads[0]!.key), true);
   const n = s.fake.calls.filter((x) => x.name === "IGDirectTextSendMutation").length; await assert.rejects(s.conn.send("500", { text: "x", attachments: [{ kind: "image", mime: "image/png", data: new Uint8Array([1]) }] }), /not possible from UniChat yet/); assert.equal(s.fake.calls.filter((x) => x.name === "IGDirectTextSendMutation").length, n);
+  await s.close();
+});
+test("unsend: own messages go for everyone with the request mautrix-meta uses; others' are refused before anything is sent", async () => {
+  const s = await up(); await s.conn.history("500", { limit: 10 });
+  const m = await s.conn.send("500", { text: "oops" }); await s.conn.delete("500", m.id);
+  const c = s.fake.calls.find((x) => x.name === UNSEND_OP)!; assert.equal(c.doc, OPS[UNSEND_OP].id); assert.deepEqual(c.vars, { message_id: m.id, send_data: { thread_id: s.fake.threads.find((t) => t.id === "500")!.key } }); assert.notEqual(c.vars.send_data.thread_id, "500", "the key, not the chat id");
+  assert.ok(!s.fake.threads[0]!.msgs.some((x) => x.id === m.id)); assert.deepEqual(s.of("message-update").find((u) => u.messageId === m.id)?.patch, { deleted: true, text: "" });
+  const n = s.fake.calls.length; await assert.rejects(s.conn.delete("500", "mid.new"), /own messages/); assert.equal(s.fake.calls.length, n);
+  await assert.rejects(s.conn.delete("500", m.id), /did not unsend/, "an answer without direct_unsend_message: true is a failure"); await s.close();
+});
+test("unsent by others (or on another device): shown as deleted once the chat is loaded again; newer messages Instagram does not list yet stay", async () => {
+  const s = await up(); await s.conn.history("500", { limit: 20 }); const t = s.fake.threads[0]!;
+  t.msgs = t.msgs.filter((m) => m.id !== "mid.a40" && m.id !== "mid.a41"); await s.conn.history("500", { limit: 20 });
+  assert.deepEqual(s.of("message-update").filter((u) => u.patch.deleted).map((u) => u.messageId).sort(), ["mid.a40", "mid.a41"]);
+  t.msgs = t.msgs.filter((m) => m.id !== "mid.new"); await s.conn.history("500", { limit: 20 }); assert.ok(!s.of("message-update").some((u) => u.messageId === "mid.new"), "the newest is not judged");
+  t.msgs.push({ id: "mid.later", from: BEN, ts: Date.now(), text: "later" }); await waitFor(() => s.of("message-update").some((u) => u.messageId === "mid.new" && u.patch.deleted), 5000, "the poll sees it"); assert.equal(s.of("message-update").filter((u) => u.patch.deleted).length, 3, "each once");
   await s.close();
 });
 test("Instagram changed its request ids / variables: read from its own scripts once, without the session, remembered", async () => {

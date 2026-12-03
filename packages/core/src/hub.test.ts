@@ -337,16 +337,16 @@ class MFake extends Fake {
   async markRead(c: string, id: string) { this.calls.push(`markRead ${c} ${id}`); }
   async setTyping(c: string, t: boolean) { this.calls.push(`typing ${c} ${t}`); }
 }
-async function msetup(natives: [string, string][] = [["ann", "Ann"], ["anna", "Anna B."]]) {
+async function msetup(natives: [string, string][] = [["ann", "Ann"], ["anna", "Anna B."]], provider = "fake") {
   const dir = mkdtempSync(join(tmpdir(), "hub-merge-"));
   const conns: MFake[] = [];
-  const factory: ProviderFactory = { name: "fake", displayName: "Fake", login: "qr", capabilities: { ...NO_CAPABILITIES, reactions: true, edits: true, deletes: true, markRead: true },
+  const factory: ProviderFactory = { name: provider, displayName: "Fake", login: "qr", capabilities: { ...NO_CAPABILITIES, reactions: true, edits: true, deletes: true, markRead: true },
     create: () => { const [n, nm] = natives[conns.length]; const c = new MFake(n, nm); conns.push(c); return c; } };
   const store = new MemoryStore();
   const hub = new Hub(dir, [factory], store);
   const call = (m: string, p?: unknown) => hub.call(m, p) as Promise<any>;
   const ids: string[] = [];
-  for (let i = 0; i < natives.length; i++) { const acc = await call("addAccount", { provider: "fake", label: "Acc" + i }); conns[i].emit({ type: "account", data: { id: acc.id, state: "connected" } }); ids.push(acc.id); }
+  for (let i = 0; i < natives.length; i++) { const acc = await call("addAccount", { provider, label: "Acc" + i }); conns[i].emit({ type: "account", data: { id: acc.id, state: "connected" } }); ids.push(acc.id); }
   const A = `${ids[0]}:${natives[0][0]}`, B = natives[1] ? `${ids[1]}:${natives[1][0]}` : "";
   const feed = (i: number, id: string, text: string, time: string, o: Partial<Message> = {}) => conns[i].emit({ type: "message", data: { id, chatId: natives[i][0], sender: natives[i][1], senderId: natives[i][0], text, time, fromMe: false, ...o } });
   return { hub, store, conns, call, ids, A, B, dir, feed, done: () => rmSync(dir, { recursive: true, force: true }) };
@@ -406,6 +406,66 @@ test("chatMedia: pages newest first with a cursor, filters by kinds, counts the 
   assert.deepEqual((await t.call("chatMedia", { chatId: row.id, kinds: ["links"] })).messages.map((m: Message) => m.id), ["l1"]);
   assert.deepEqual((await t.call("chatMedia", { chatId: row.id })).messages.map((m: Message) => m.id), ["f1", "p7", "p6", "p5", "p4", "p3", "p2", "p1"]); // default: photos, videos and files
   assert.deepEqual((await t.call("chatMedia", { chatId: t.A, kinds: ["media"] })).messages.map((m: Message) => m.id), ["p6", "p4", "p2"]); // a single chat
+  t.done();
+});
+
+// WhatsApp HD pairs saved as two messages (#128): the shared media leaves out the same copy as the conversation view (hdpairs.ts)
+const at = (sec: number) => new Date(Date.parse("2026-03-01T10:00:00.000Z") + sec * 1000).toISOString();
+const hdPic = (id: string, hd: boolean, o: Partial<Message> = {}): Partial<Message> => ({ attachments: [{ id, kind: "image", mime: "image/jpeg", width: hd ? 3000 : 1200, height: hd ? 4000 : 1600, ...(hd ? {} : { thumbnailDataUrl: "data:," }) }], ...o });
+const pageAll = async (t: { call: (m: string, p?: unknown) => Promise<any> }, chatId: string, limit: number) => {
+  const got: string[] = []; let before: string | undefined;
+  for (let i = 0; i < 100; i++) { const r = await t.call("chatMedia", { chatId, kinds: ["media"], limit, ...(before ? { before } : {}) }); got.push(...r.messages.map((m: Message) => m.id)); before = r.next; if (!before) break; }
+  return got;
+};
+
+test("chatMedia: a WhatsApp HD pair is listed and counted once, the copy the conversation shows; other networks keep both", async () => {
+  for (const provider of ["whatsapp", "fake"]) {
+    const t = await msetup([["ann", "Ann"]], provider);
+    t.feed(0, "sd1", "look", at(0), hdPic("sd1", false)); t.feed(0, "hd1", "look", at(6), hdPic("hd1", true)); // the standard one is hidden
+    t.feed(0, "sd2", "", at(100), hdPic("sd2", false, { reactions: [{ emoji: "x", senderIds: ["a"] }] })); t.feed(0, "hd2", "", at(104), hdPic("hd2", true)); // a reaction keeps it, the HD copy goes
+    t.feed(0, "sd3", "", at(200), hdPic("sd3", false)); t.feed(0, "hd3", "", at(203), hdPic("hd3", true)); t.feed(0, "re", "nice", at(9000), { replyTo: { messageId: "sd3" } }); // so does a (much later) reply
+    t.feed(0, "solo", "https://example.org", at(300), hdPic("solo", false));
+    const r = await t.call("chatMedia", { chatId: t.A, kinds: ["media"] });
+    if (provider === "whatsapp") { assert.deepEqual(r.messages.map((m: Message) => m.id), ["solo", "sd3", "sd2", "hd1"]); assert.equal(r.count.media, 4); }
+    else { assert.deepEqual(r.messages.map((m: Message) => m.id), ["solo", "hd3", "sd3", "hd2", "sd2", "hd1", "sd1"]); assert.equal(r.count.media, 7); }
+    assert.equal(r.count.links, 1);
+    t.done();
+  }
+});
+
+test("chatMedia: a WhatsApp HD pair on the border of two pages (and of the store's pages) still shows once, for every page size", async () => {
+  const t = await msetup([["ann", "Ann"]], "whatsapp");
+  let s = 0; const expect: string[] = [];
+  const solo = (n: number) => { for (let i = 0; i < n; i++) { const id = `p${s}`; t.feed(0, id, "", at(s), hdPic(id, false)); expect.unshift(id); s += 60; } };
+  const filler = (n: number) => { for (let i = 0; i < n; i++) { t.feed(0, `t${s}`, "text", at(s)); s += 1; } };
+  // someone else's picture between the two copies: a page can end on it, with the HD copy above and the standard one below the border
+  solo(4); t.feed(0, "sd1", "", at(s), hdPic("sd1", false)); t.feed(0, "x1", "", at(s + 1), hdPic("x1", false, { senderId: "bob" })); t.feed(0, "hd1", "", at(s + 5), hdPic("hd1", true)); expect.unshift("hd1", "x1"); s += 60;
+  solo(3); filler(520);
+  t.feed(0, "sd2", "", at(s), hdPic("sd2", false, { pinned: true })); t.feed(0, "hd2", "", at(s + 2), hdPic("hd2", true)); expect.unshift("sd2"); s += 60;
+  solo(2); t.feed(0, "sd3", "", at(s), hdPic("sd3", false)); t.feed(0, "hd3", "", at(s + 20), hdPic("hd3", true)); expect.unshift("sd3"); s += 60; filler(3); t.feed(0, "re", "this one", at(s), { replyTo: { messageId: "sd3" } }); s += 60;
+  solo(3);
+  assert.equal((await t.call("chatMedia", { chatId: t.A, kinds: ["media"], limit: 1 })).count.media, expect.length);
+  for (let limit = 1; limit <= expect.length + 1; limit++) assert.deepEqual(await pageAll(t, t.A, limit), expect, `pages of ${limit}`);
+  t.done();
+});
+
+test("chatMedia: a later page reads on past the store's page until the copies it lists have the messages behind them that decide about them", async () => {
+  const t = await msetup([["ann", "Ann"]], "whatsapp");
+  // oldest first: the pinned standard picture, someone else's, the HD copy (hidden, the pinned one stays); the store's page of 500 ends between the first two
+  t.feed(0, "sd", "", at(0), hdPic("sd", false, { pinned: true })); t.feed(0, "y", "", at(1), hdPic("y", false, { senderId: "bob" })); t.feed(0, "hd", "", at(3), hdPic("hd", true));
+  for (let i = 0; i < 497; i++) t.feed(0, `t${i}`, "text", at(10 + i));
+  t.feed(0, "k", "", at(2000), hdPic("k", false));
+  const r = await t.call("chatMedia", { chatId: t.A, kinds: ["media"], limit: 1, before: `${at(2000)}\u0000${t.A}\u0000k` });
+  assert.deepEqual(r.messages.map((m: Message) => m.id), ["y"]); assert.ok(r.next);
+  t.done();
+});
+
+test("chatMedia: a later page asked for without a first one (e.g. after a restart) still knows the replies above it", async () => {
+  const t = await msetup([["ann", "Ann"]], "whatsapp");
+  t.feed(0, "old", "", at(0), hdPic("old", false)); t.feed(0, "sd", "", at(100), hdPic("sd", false)); t.feed(0, "hd", "", at(105), hdPic("hd", true));
+  t.feed(0, "new", "", at(500), hdPic("new", false)); t.feed(0, "re", "that one", at(600), { replyTo: { messageId: "sd" } });
+  const r = await t.call("chatMedia", { chatId: t.A, kinds: ["media"], before: `${at(500)}\u0000${t.A}\u0000new` });
+  assert.deepEqual(r.messages.map((m: Message) => m.id), ["sd", "old"]);
   t.done();
 });
 
@@ -643,22 +703,43 @@ test("attachments of a message in a merged chat load from the owning account; th
   t.done();
 });
 
-test("removing an account drops its chats from the merge; the merge survives with what remains and finally disappears", async () => {
+test("removing an account takes its chats out of the merge on this device only; the merge shows what remains, is hidden when nothing is left, and the stored merge keeps them", async () => {
   const t = await msetup([["ann", "Ann"], ["anna", "Anna B."], ["annie", "Annie"]]);
   const C = `${t.ids[2]}:annie`;
   t.feed(0, "a1", "keep A", "2026-01-01T10:00:00Z"); t.feed(1, "b1", "gone with B", "2026-01-01T10:01:00Z");
   const row = await t.call("mergeChats", { chatIds: [t.B, t.A, C], name: "Ann" });
   await t.call("setMergePrimary", { mergeId: row.id, chatId: t.B }); await t.call("setMergeVia", { mergeId: row.id, chatId: t.B });
+  const stored = structuredClone(t.store.listMerges());
   await t.call("removeAccount", { accountId: t.ids[1] });
   let snap = await t.call("snapshot"); let mine = snap.chats.find((c: Chat) => c.id === row.id);
   assert.deepEqual(mine.mergeMembers, [t.A, C]); assert.equal(mine.mergeSendVia, undefined);
   assert.equal(snap.merges[0].primary, t.A); assert.ok(!snap.merges[0].members.includes(t.B));
   assert.deepEqual(texts(await t.call("history", { chatId: row.id, limit: 9 })), ["keep A"]);
+  assert.deepEqual(t.store.listMerges(), stored, "nothing is written (the stored merge is shared with the other devices)");
+  // an edit here keeps the member that is not on this device, with its place as primary and send target
+  await t.call("setMergeVia", { mergeId: row.id, chatId: C }); await t.call("setMergeVia", { mergeId: row.id, chatId: null });
+  await t.call("setMergeVia", { mergeId: row.id, chatId: C }); // the user's choice here wins over the one that is not on this device
+  assert.deepEqual([...t.store.listMerges()[0].members].sort(), [t.B, t.A, C].sort()); assert.equal(t.store.listMerges()[0].primary, t.B); assert.equal(t.store.listMerges()[0].sendVia, C);
   await t.call("removeAccount", { accountId: t.ids[2] }); // one member left: the merge keeps showing the archive
   snap = await t.call("snapshot"); mine = snap.chats.find((c: Chat) => c.id === row.id);
   assert.deepEqual(mine.mergeMembers, [t.A]); assert.deepEqual(texts(await t.call("history", { chatId: row.id, limit: 9 })), ["keep A"]);
   await t.call("removeAccount", { accountId: t.ids[0] });
-  assert.deepEqual(t.store.listMerges(), []); assert.deepEqual((await t.call("snapshot")).chats, []);
+  assert.deepEqual((await t.call("snapshot")).chats, []); assert.deepEqual(await t.call("merges"), [], "hidden");
+  assert.deepEqual([...t.store.listMerges()[0].members].sort(), [t.B, t.A, C].sort(), "still stored");
+  t.done();
+});
+
+test("an account that comes back with the same id (moved back, added again through another device) is in its merges again, in its old place", async () => {
+  const t = await msetup();
+  const row = await t.call("mergeChats", { chatIds: [t.A, t.B], name: "Ann" });
+  await t.call("setMergePrimary", { mergeId: row.id, chatId: t.B }); await t.call("setMergeVia", { mergeId: row.id, chatId: t.B });
+  await t.call("removeAccount", { accountId: t.ids[1] });
+  assert.deepEqual((await t.call("merges"))[0].members, [t.A]);
+  t.store.putAccount({ id: t.ids[1], provider: "fake", label: "Acc1", status: "archived" }); await t.hub.reloadFromStore({ search: false }); // what sync does when the account arrives again
+  const mg = (await t.call("merges"))[0];
+  assert.deepEqual(mg.members, [t.A, t.B]); assert.equal(mg.primary, t.B); assert.equal(mg.sendVia, t.B); assert.equal(mg.name, "Ann");
+  // a merge whose members are all on this device again: removing one dissolves it as before
+  await t.call("removeMergeMember", { mergeId: row.id, chatId: t.B }); assert.deepEqual(await t.call("merges"), []); assert.deepEqual(t.store.listMerges(), []);
   t.done();
 });
 

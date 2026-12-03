@@ -10,6 +10,7 @@ import { fold, isEmptyQuery, parseQuery, textMatcher } from "./searchquery.js";
 import { ReadJobs, type ReadProgress, type ReadResult } from "./readjob.js";
 import { MediaDownloader } from "./mediajob.js";
 import { HistoryFetcher, type HistoryJobOptions } from "./historyjob.js";
+import { HD_GAP_MS, HD_LOOKBACK, hdTwinsToHide } from "./hdpairs.js";
 
 export interface ExtrasPort {
   store: Store; media: MediaCache; index: SearchIndex;
@@ -26,6 +27,8 @@ export interface ExtrasPort {
 export interface ExtrasOptions { markReadGapMs?: number; mediaGapMs?: number; mediaConcurrency?: number; history?: HistoryJobOptions }
 
 const timeout = <T,>(p: Promise<T>, ms: number): Promise<T> => new Promise((ok, fail) => { const t = setTimeout(() => fail(new Error("The messenger didn't confirm in time.")), ms); p.then((v) => { clearTimeout(t); ok(v); }, (e) => { clearTimeout(t); fail(e); }); });
+/** What finding HD pairs needs of a message: a picture without its preview data, anything else only as a placeholder in the order. */
+const light = (m: Message): Message => (m.attachments?.length === 1 && m.attachments[0]!.kind === "image" ? { ...m, attachments: [{ ...m.attachments[0]!, thumbnailDataUrl: m.attachments[0]!.thumbnailDataUrl ? "-" : undefined }] } : ({ id: m.id, chatId: m.chatId, time: m.time } as Message));
 
 export class HubExtras {
   readonly reads: ReadJobs;
@@ -166,6 +169,7 @@ export class HubExtras {
    * Shared media of a chat (info sidebar + gallery): newest-first, paged. `kinds` picks what counts ("media" = photos/videos, "files", "voice" = voice notes/audio, "links" = messages with a URL;
    * default media+files). `before` is the `next` cursor of the previous page. Without `before` the answer also carries `count` (per kind, the whole archive) and `places`.
    * Merged chats are collected from all their members.
+   * A WhatsApp HD picture saved as two messages counts and is listed once: the copy the conversation view shows (hdpairs.ts).
    */
   chatMedia(p: { chatId: string; limit?: number; before?: string; kinds?: string[] }) {
     const ids = this.expand([String(p.chatId)]) ?? [], want = Math.min(200, Math.max(1, Number(p.limit) || 60));
@@ -179,29 +183,64 @@ export class HubExtras {
       return [...k];
     };
     const keyOf = (m: Message) => `${m.time}\u0000${m.chatId}\u0000${m.id}`;
-    const first = !p.before, cur = p.before ? String(p.before) : undefined;
+    const first = !p.before, cur = p.before ? String(p.before) : undefined, curTime = cur?.split("\u0000")[0];
     const count: Record<K, number> = { media: 0, files: 0, voice: 0, links: 0 };
     const out: Message[] = []; let places = 0;
+    const isWa = (c: string) => this.port.account(c)?.provider === "whatsapp";
     for (const id of ids) {
-      let before: string | undefined = cur ? cur.split("\u0000")[0] + "\u0001" : undefined, scanned = 0, got = 0;
+      const wa = isWa(id);
+      // a later page of a WhatsApp chat starts a little above the cursor: an HD copy just above it decides about the standard picture just below it
+      const top = curTime && wa && Number.isFinite(Date.parse(curTime)) ? new Date(Date.parse(curTime) + HD_GAP_MS + 2000).toISOString() : curTime && curTime + "\u0001";
+      const seen: Message[] = []; // WhatsApp only, newest first: every message scanned, to find HD pairs in (light copies, except the candidates)
+      const cands: Message[] = []; // newest first: below the cursor and of a wanted kind. At most 2·want+3: the twin of each hidden copy stays, so want+1 remain.
+      const replies = new Set<string>();
+      let before = top, scanned = 0;
+      const hidden = () => (wa ? hdTwinsToHide([...seen].reverse(), isWa, this.quotedIn(id, replies, first)) : new Set<Message>());
       while (scanned < 50_000) {
         const page = this.port.store.listMessages(id, { ...(before ? { beforeTime: before } : {}), limit: 500 }); // oldest first
         if (!page.length) break;
         scanned += page.length; before = page[0]!.time;
         for (let i = page.length - 1; i >= 0; i--) {
-          const m = page[i]!; if (m.deleted) continue;
-          if (first) { if (m.location) places++; for (const a of m.attachments ?? []) { if (a.kind === "image" || a.kind === "video") count.media++; else if (a.kind === "file") count.files++; else if (a.kind === "voice" || a.kind === "audio") count.voice++; } if (kindsOf(m).includes("links")) count.links++; }
-          if (cur && keyOf(m) >= cur) continue;
-          const k = kindsOf(m); if (!k.some((x) => kinds.has(x))) continue;
-          if (got <= want) { out.push(m); got++; } // one extra: tells whether there is a next page
+          const m = page[i]!;
+          if (wa && m.replyTo?.messageId) replies.add(m.replyTo.messageId);
+          const fit = !m.deleted && (!cur || keyOf(m) < cur) && kindsOf(m).some((x) => kinds.has(x)), keep = fit && cands.length < 2 * want + 3;
+          if (keep) cands.push(m);
+          if (wa) seen.push(keep ? m : light(m));
+          if (!first || m.deleted) continue;
+          if (m.location) places++; for (const a of m.attachments ?? []) { if (a.kind === "image" || a.kind === "video") count.media++; else if (a.kind === "file") count.files++; else if (a.kind === "voice" || a.kind === "audio") count.voice++; } if (kindsOf(m).includes("links")) count.links++;
         }
-        if (page.length < 500 || (!first && got > want)) break; // a later page only needs `want` per member; the first page also counts everything
+        if (page.length < 500) break;
+        if (first || cands.length <= want) continue; // the first page also counts everything; a later page only needs want+1 per member
+        if (!wa) break;
+        // a WhatsApp chat: enough once want+1 remain and the last of them has enough older messages behind it to find its twin among
+        const h = hidden(), shown = cands.filter((m) => !h.has(m));
+        if (shown.length > want && seen.length - 1 - seen.indexOf(shown[want]!) >= 2 * HD_LOOKBACK) break;
       }
+      const h = hidden();
+      out.push(...(h.size ? cands.filter((m) => !h.has(m)) : cands).slice(0, want + 1)); // one extra: tells whether there is a next page
+      if (first) for (const m of h) { count.media--; if (kindsOf(m).includes("links")) count.links--; } // a hidden copy is a single picture
     }
     out.sort((a, b) => (keyOf(a) < keyOf(b) ? 1 : -1));
     const messages = out.slice(0, want);
     const next = out.length > want ? keyOf(messages[messages.length - 1]!) : undefined;
     return { messages, places: first ? places : undefined, ...(first ? { count } : {}), next };
+  }
+  /** Member chat -> ids something replies to. A first page reads the whole chat and refreshes it; the gallery's later pages reuse it. */
+  private quoted = new Map<string, Set<string>>();
+  private quotedIn(chatId: string, scanned: Set<string>, whole: boolean): Set<string> {
+    let q = whole ? undefined : this.quoted.get(chatId);
+    if (!q) {
+      q = new Set(scanned);
+      if (!whole) for (let before: string | undefined, n = 0; n < 50_000;) { // a later page without a first one (e.g. after a restart): read the replies of the whole chat
+        const page = this.port.store.listMessages(chatId, { ...(before ? { beforeTime: before } : {}), limit: 500 });
+        for (const m of page) if (m.replyTo?.messageId) q.add(m.replyTo.messageId);
+        if (page.length < 500) break;
+        n += page.length; before = page[0]!.time;
+      }
+      this.quoted.delete(chatId); this.quoted.set(chatId, q);
+      if (this.quoted.size > 16) this.quoted.delete(this.quoted.keys().next().value!);
+    }
+    return whole || !scanned.size ? q : new Set([...q, ...scanned]);
   }
 
   // ------------------------------------------------------------------ media

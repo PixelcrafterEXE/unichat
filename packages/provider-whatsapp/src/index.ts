@@ -9,20 +9,22 @@ import { promisify } from "node:util";
 import { join } from "node:path";
 import makeWASocket, {
   ALL_WA_PATCH_NAMES, DisconnectReason, downloadHistory, S_WHATSAPP_NET, getHistoryMsg, processHistoryMessage, downloadContentFromMessage, generateMessageID, makeCacheableSignalKeyStore,
+  generateWAMessage, generateWAMessageFromContent,
   normalizeMessageContent, proto, useMultiFileAuthState,
   type AnyMessageContent, type AuthenticationState, type Chat as WAChat, type Contact as WAContact,
   type GroupMetadata, type UserFacingSocketConfig, type WAMessage, type WAMessageKey, type WASocket,
 } from "@whiskeysockets/baileys";
 import {
   NO_CAPABILITIES,
-  type Capabilities, type Chat, type Connector, type Contact, type CoreEvent, type HistoryQuery, type Message,
+  type Attachment, type Capabilities, type Chat, type Connector, type Contact, type CoreEvent, type HistoryQuery, type Message,
   type MessagePatch, type OutgoingAttachment, type OutgoingMessage, type ProviderFactory, type Reaction, type Space,
 } from "@unimsg/core";
 import {
   betterStatus, canon, chatKindOf, extract, unwrap, handleOf, handleToJid, isGroupJid, isLidJid, isMuted,
   isSupportedChat, isUserJid, normJid, num, preview, statusFromAck, parseInviteCode, summarizeParticipantResults, textOf, toIso,
 } from "./map.js";
-import { Store, type AttDesc, type StoredChat, type StoredEvent, type StoredMsg } from "./store.js";
+import { Store, type AlbumPart, type AttDesc, type StoredChat, type StoredEvent, type StoredMsg } from "./store.js";
+import { albumOf, albumText, openAlbumChild, sortParts } from "./album.js";
 import { groupFallbackName, harvestHistorySync, isMaskedName, lidMigrationPairs, pickName, scanParticipants, senderNameStats, type NodeLike } from "./names.js";
 import { NoiseCounter, classifyDecryptError, installConsoleFilter } from "./libnoise.js";
 import { describeStub, stubName, stubParticipants } from "./system.js";
@@ -77,6 +79,9 @@ function mediaErrText(reason: string, e: unknown): string {
 }
 
 /** Pin in chat lasts 24 hours, 7 days or 30 days (the WhatsApp apps' own choices). */
+/** Several pictures / videos sent together go out as one WhatsApp album (#125) only when the host sets UNIMSG_WA_ALBUM_SEND=1: the recipe is ours
+ *  (Baileys has none) and was never seen on a real phone, so by default they still go out one by one. Receiving albums is always on. */
+export const ALBUM_SEND_ENABLED = process.env.UNIMSG_WA_ALBUM_SEND === "1";
 const PIN_DURATIONS = [86400, 604800, 2592000];
 const CAPS: Capabilities = {
   ...NO_CAPABILITIES,
@@ -182,6 +187,9 @@ const startsWith = (d: Buffer, at: number, magic: string) => d.length >= at + ma
  *  GIF is sent as that, while real GIF bytes would need transcoding, which we cannot do (no ffmpeg on Android or the
  *  desktop, and Baileys' jimp writes images only): they go out as the still image the recipient will really see, so
  *  the echoed `Attachment.gif` (set from `gifPlayback`, see map.ts) does not claim an animation that is not there. */
+/** A picture or video that can be part of an album (a GIF plays inline on its own, so it is not). */
+const albumable = (c: AnyMessageContent): boolean => { const o = c as Record<string, unknown>; return "image" in o || ("video" in o && !o.gifPlayback); };
+
 export function visualContent(a: OutgoingAttachment, data: Buffer, cap: { caption?: string }): AnyMessageContent {
   const gifBytes = /^image\/gif\b/i.test(a.mime) || startsWith(data, 0, "GIF8");
   if (a.gif === true && !gifBytes && (/^video\/mp4\b/i.test(a.mime) || startsWith(data, 4, "ftyp")))
@@ -934,15 +942,8 @@ class WhatsAppConnector implements Connector {
       const rc = this.receiptsOf(chatId, w.userReceipt); // per-recipient times a history sync carries
       if (rc.length) m.receipts = rc;
     }
-    const ctx = ex.context;
-    if (ctx?.stanzaId) {
-      const q = textOf(normalizeMessageContent(ctx.quotedMessage));
-      m.replyTo = {
-        messageId: ctx.stanzaId,
-        ...(ctx.participant ? { sender: this.nameOf(this.cj(ctx.participant)) } : {}),
-        ...(q ? { textPreview: preview(q) } : {}),
-      };
-    }
+    const replyTo = this.replyOf(chatId, ex.context);
+    if (replyTo) m.replyTo = replyTo;
     if (ex.attachment) m.attachments = [ex.attachment.att];
     if (ex.deleted) m.deleted = true;
     if (ex.card) m.card = ex.card;
@@ -981,6 +982,17 @@ class WhatsAppConnector implements Connector {
     return { chatId, s };
   }
 
+  /** The quote of a message; a quoted picture of an album names the album (#125). */
+  private replyOf(chatId: string, ctx: proto.IContextInfo | null | undefined): Message["replyTo"] | undefined {
+    if (!ctx?.stanzaId) return undefined;
+    const q = textOf(normalizeMessageContent(ctx.quotedMessage));
+    return {
+      messageId: this.store.find(chatId, ctx.stanzaId)?.m.id ?? ctx.stanzaId,
+      ...(ctx.participant ? { sender: this.nameOf(this.cj(ctx.participant)) } : {}),
+      ...(q ? { textPreview: preview(q) } : {}),
+    };
+  }
+
   /** Mark a stored message as deleted for everyone (idempotent). Clears what a deleted message must not keep: text, media, reactions, a pending placeholder. */
   private markDeleted(chatId: string, s: StoredMsg, emit = true): boolean {
     if (s.m.deleted && !s.waiting) return false;
@@ -1002,9 +1014,8 @@ class WhatsAppConnector implements Connector {
     const id = orig.id;
     if (!chatId || !id) return;
     this.learnFromKey(w.key);
-    const known = this.store.find(chatId, id);
-    if (known) { this.markDeleted(chatId, known, emit); return; }
-    if (this.store.data.msgs[chatId]?.some((x) => x.hdId === id)) return; // the HD copy of a picture we show once
+    if (this.revokeId(chatId, id, emit)) return;
+    if (this.store.data.msgs[chatId]?.some((x) => x.hdId === id || x.parts?.some((p) => p.hd === id))) return; // the HD copy of a picture we show once
     const fromMe = w.key.fromMe ? !!orig.fromMe : (!orig.fromMe && this.isMe(orig.participant));
     const part = orig.participant ?? (orig.fromMe ? undefined : w.key.participant ?? undefined);
     const senderId = fromMe ? this.selfId() : isGroupJid(chatId) ? (part ? this.cj(part) : chatId) : chatId;
@@ -1235,7 +1246,9 @@ class WhatsAppConnector implements Connector {
 
   /** Entry for every inbound message (live or history): poll votes are decrypted, everything else is ingested. */
   private intake(w: WAMessage, live: boolean, emit = true, historical = !live): Message | undefined {
-    const content = unwrap(normalizeMessageContent(w.message)) ?? undefined; // also device-sent / group-mentioned wrappers
+    let content = unwrap(normalizeMessageContent(w.message)) ?? undefined; // also device-sent / group-mentioned wrappers
+    const child = openAlbumChild(content); // a picture of an album may come wrapped in associatedChildMessage
+    if (child) { w = { ...w, message: child }; content = child; }
     const proto0 = content?.protocolMessage;
     if (proto0?.type === proto.Message.ProtocolMessage.Type.REVOKE && proto0.key?.id) { this.handleRevokeMessage(w, proto0.key, emit); return undefined; }
     if (proto0?.lidMigrationMappingSyncMessage?.encodedMappingPayload?.length) {
@@ -1250,7 +1263,10 @@ class WhatsAppConnector implements Connector {
     if (content?.pollUpdateMessage) { this.handleVote(w, content.pollUpdateMessage); return undefined; }
     if (content?.pinInChatMessage) { this.handlePin(w, content.pinInChatMessage, content.messageContextInfo ?? w.message?.messageContextInfo); return undefined; }
     if (content?.secretEncryptedMessage?.secretEncType === proto.Message.SecretEncryptedMessage.SecretEncType.EVENT_EDIT) { this.handleEventEdit(w, content.secretEncryptedMessage); return undefined; }
+    if (content?.albumMessage) { this.albumHead(w, content.albumMessage); return undefined; }
     if (this.foldHd(w, content, emit)) return undefined;
+    const folded = this.foldAlbum(w, content, live, emit, historical);
+    if (folded !== false) return folded;
     const m = this.ingest(w, live, emit, historical);
     if (m?.poll && w.key.id) {
       const waiting = this.pendingVotes.get(w.key.id);
@@ -1273,13 +1289,117 @@ class WhatsAppConnector implements Connector {
     if (!parentId) return false;
     const r = this.mapMessage(w), p = r && this.store.find(r.chatId, parentId);
     if (!r || !p || p.m.senderId !== r.s.m.senderId || p.m.fromMe !== r.s.m.fromMe) return false;
-    if (p.hdId === id || p.m.deleted) return true;
-    const old = p.m.attachments?.[0], att = r.s.m.attachments?.[0], desc = att && r.s.att?.[att.id];
+    const part = p.parts?.find((x) => x.id === parentId); // the HD copy of one picture of an album (#125)
+    if (p.parts && !part) return false;
+    if ((part ? part.hd : p.hdId) === id || p.m.deleted) return true;
+    const oldId = part ? part.att : p.m.attachments?.[0]?.id, idx = p.m.attachments?.findIndex((x) => x.id === oldId) ?? -1;
+    const old = idx >= 0 ? p.m.attachments![idx] : undefined, att = r.s.m.attachments?.[0], desc = att && r.s.att?.[att.id];
     if (this.store.find(r.chatId, id) || !old || !att || !desc || old.kind !== att.kind) return false; // already shown on its own, or not the same kind of file
-    const next = { ...att, id: "hd", ...(old.thumbnailDataUrl ? { thumbnailDataUrl: old.thumbnailDataUrl } : {}) }; // its own id: the cached standard file is not reused
-    p.att = { ...p.att, hd: desc }; p.hdId = id; p.m.attachments = [next, ...p.m.attachments!.slice(1)];
+    const nid = part ? `${part.id}.hd` : "hd"; // its own id: the cached standard file is not reused
+    const next = { ...att, id: nid, ...(old.thumbnailDataUrl ? { thumbnailDataUrl: old.thumbnailDataUrl } : {}) };
+    p.att = { ...p.att, [nid]: desc };
+    if (part) { part.att = nid; part.hd = id; } else p.hdId = id;
+    p.m.attachments = p.m.attachments!.map((x, i) => (i === idx ? next : x));
     this.store.touch();
-    if (emit) this.emit({ type: "message-update", data: { chatId: r.chatId, messageId: parentId, patch: { attachments: p.m.attachments } } });
+    if (emit) this.emit({ type: "message-update", data: { chatId: r.chatId, messageId: p.m.id, patch: { attachments: p.m.attachments } } });
+    return true;
+  }
+
+  /** Album parents seen before any of their pictures (chat|id -> the quote it carries). In memory, bounded. */
+  private albumHeads = new Map<string, { replyTo?: Message["replyTo"] }>();
+
+  /**
+   * The parent message of an album (#125): no content of its own, but it may carry the quote. Remembered until the first picture
+   * comes; when the album is already shown its quote is stored (the Hub cannot be patched with a quote, so it shows after a reload).
+   * A placeholder with the parent's id (it did not decrypt at first) stops waiting: the pictures fill it.
+   */
+  private albumHead(w: WAMessage, am: proto.Message.IAlbumMessage) {
+    const chatId = this.chatIdOf(w.key), id = w.key.id;
+    if (!chatId || !id) return;
+    const replyTo = this.replyOf(chatId, am.contextInfo);
+    const s = this.store.data.msgs[chatId]?.find((x) => x.m.id === id);
+    if (s && (s.parts || s.waiting)) {
+      if (s.waiting) { delete s.waiting; if (this.resend?.remove(id)) { this.resendDone++; dbg("placeholder resolved (album)"); } s.parts ??= []; }
+      s.head = true;
+      if (replyTo && !s.m.replyTo) s.m.replyTo = replyTo;
+      this.store.touch();
+      return;
+    }
+    if (s) return; // an unrelated message with that id
+    this.albumHeads.set(`${chatId}|${id}`, replyTo ? { replyTo } : {});
+    if (this.albumHeads.size > 300) this.albumHeads.delete(this.albumHeads.keys().next().value!);
+  }
+
+  /** Attachments and text of an album from its parts (in order). */
+  private layoutAlbum(a: StoredMsg, add?: Attachment) {
+    const by = new Map((a.m.attachments ?? []).map((x) => [x.id, x] as const));
+    if (add) by.set(add.id, add);
+    a.m.attachments = (a.parts ?? []).filter((p) => !p.deleted).map((p) => by.get(p.att)).filter((x): x is Attachment => !!x);
+    a.m.text = albumText(a.parts ?? []);
+  }
+
+  /**
+   * A picture / video of an album (#125) joins the album's message: one UniChat message whose id is the album parent's id, one
+   * attachment per picture (attachment id = the picture's WhatsApp id). Works in any order of arrival; late pictures patch it.
+   * false = not an album picture (or one we show on its own), otherwise the album message (undefined when nothing changed).
+   */
+  private foldAlbum(w: WAMessage, c: proto.IMessage | undefined, live: boolean, emit: boolean, historical: boolean): Message | undefined | false {
+    const al = albumOf(c, w.message), id = w.key.id;
+    if (!al || !id || al.parentId === id) return false;
+    const r = this.mapMessage(w);
+    if (!r || r.s.waiting) return false;
+    const { chatId, s: one } = r;
+    const known = this.store.find(chatId, id);
+    if (known) return known.m.id === id ? false : undefined; // shown on its own before (a re-delivery), or already in its album
+    const att = one.m.attachments?.[0], desc = att && one.att?.[att.id];
+    if (!att || !desc) return false;
+    const part: AlbumPart = { id, att: id, ts: one.ts, ...(one.m.text ? { text: one.m.text } : {}), ...(al.index != null ? { i: al.index } : {}) };
+    const mine: Attachment = { ...att, id };
+    const a = this.store.data.msgs[chatId]?.find((x) => x.m.id === al.parentId);
+    if (a) {
+      if (a.m.senderId !== one.m.senderId || a.m.fromMe !== one.m.fromMe) return false;
+      if (a.m.deleted) return undefined;
+      if (a.waiting || (a.parts && !a.parts.length)) { // a placeholder with the parent's id: the album takes its place
+        if (a.waiting) { delete a.waiting; if (this.resend?.remove(a.m.id)) { this.resendDone++; dbg("placeholder resolved (album)"); } }
+        const replyTo = a.m.replyTo ?? one.m.replyTo;
+        a.m = { ...one.m, id: a.m.id, attachments: [mine], status: a.m.status ?? one.m.status, ...(a.m.reactions ? { reactions: a.m.reactions } : {}), ...(replyTo ? { replyTo } : {}) };
+        a.parts = [part]; a.att = { [id]: desc };
+        this.layoutAlbum(a);
+        this.store.touch();
+        if (emit) this.emit({ type: "message", data: { ...a.m, historical: true } }); // like any placeholder that got its content
+        return a.m;
+      }
+      if (!a.parts) return false; // not an album we hold
+      a.parts.push(part); sortParts(a.parts);
+      a.att = { ...a.att, [id]: desc };
+      this.layoutAlbum(a, mine);
+      if (!a.m.replyTo && one.m.replyTo) a.m.replyTo = one.m.replyTo; // kept for later reads; the Hub has no patch for a quote
+      this.store.touch();
+      if (emit) this.emit({ type: "message-update", data: { chatId, messageId: a.m.id, patch: { attachments: a.m.attachments, text: a.m.text } } });
+      return a.m;
+    }
+    // the first picture that arrives: the album's message, under the parent's id
+    const hk = `${chatId}|${al.parentId}`, head = this.albumHeads.get(hk);
+    const s: StoredMsg = { ...one, m: { ...one.m, id: al.parentId, attachments: [mine] }, att: { [id]: desc }, parts: [part] };
+    if (head) { s.head = true; if (head.replyTo) s.m.replyTo = head.replyTo; this.albumHeads.delete(hk); }
+    return this.ingestMapped({ chatId, s }, live, emit, historical);
+  }
+
+  /**
+   * A WhatsApp id was deleted for everyone: the message, or one picture of an album (#125: the album loses that picture, and is
+   * deleted with its last one). False when the id is unknown.
+   */
+  private revokeId(chatId: string, id: string, emit = true): boolean {
+    const s = this.store.find(chatId, id);
+    if (!s) return false;
+    const p = s.parts?.find((x) => x.id === id);
+    if (p?.deleted) return true;
+    if (!p || s.m.deleted || s.parts!.every((x) => x === p || x.deleted)) { this.markDeleted(chatId, s, emit); return true; }
+    p.deleted = true; // kept, so its id still finds the album
+    if (s.att) delete s.att[p.att];
+    this.layoutAlbum(s);
+    this.store.touch();
+    if (emit) this.emit({ type: "message-update", data: { chatId, messageId: s.m.id, patch: { attachments: s.m.attachments, text: s.m.text } } });
     return true;
   }
 
@@ -1303,10 +1423,10 @@ class WhatsAppConnector implements Connector {
       const raw = w.key.fromMe ? this.selfId() : isGroupJid(chatId) ? this.cj(w.key.participant ?? "", w.key.participantPn) : chatId;
       const patch: MessagePatch = { pinned: true, pinnedAt: new Date(at).toISOString(), pinnedBy: raw || undefined, pinnedUntil: dur > 0 ? new Date(at + dur * 1000).toISOString() : undefined };
       Object.assign(s.m, patch); if (!patch.pinnedUntil) delete s.m.pinnedUntil; if (!patch.pinnedBy) delete s.m.pinnedBy;
-      this.store.touch(); this.emit({ type: "message-update", data: { chatId, messageId: id, patch } });
+      this.store.touch(); this.emit({ type: "message-update", data: { chatId, messageId: s.m.id, patch } });
     } else {
       delete s.m.pinned; delete s.m.pinnedAt; delete s.m.pinnedBy; delete s.m.pinnedUntil;
-      this.store.touch(); this.emit({ type: "message-update", data: { chatId, messageId: id, patch: { pinned: false } } });
+      this.store.touch(); this.emit({ type: "message-update", data: { chatId, messageId: s.m.id, patch: { pinned: false } } });
     }
   }
 
@@ -1393,7 +1513,9 @@ class WhatsAppConnector implements Connector {
    */
   private ingest(w: WAMessage, live: boolean, emit = true, historical = !live): Message | undefined {
     const r = this.mapMessage(w);
-    if (!r) return undefined;
+    return r ? this.ingestMapped(r, live, emit, historical) : undefined;
+  }
+  private ingestMapped(r: { chatId: string; s: StoredMsg }, live: boolean, emit: boolean, historical: boolean): Message | undefined {
     if (!this.store.add(r.chatId, r.s)) {
       // A re-delivery (history / on-demand sync) of a message we once stored as a placeholder upgrades it in place.
       const old = this.store.find(r.chatId, r.s.m.id);
@@ -1443,7 +1565,7 @@ class WhatsAppConnector implements Connector {
     const p = fn(s);
     if (!p) return;
     this.store.touch();
-    this.emit({ type: "message-update", data: { chatId, messageId, patch: p } });
+    this.emit({ type: "message-update", data: { chatId, messageId: s.m.id, patch: p } }); // an album picture's id reports the album (#125)
   }
 
   private setReaction(s: StoredMsg, senderId: string, emoji: string | null): MessagePatch {
@@ -1532,8 +1654,7 @@ class WhatsAppConnector implements Connector {
         if (!chatId || !key.id) continue;
         const id = key.id;
         if (update.messageStubType === proto.WebMessageInfo.StubType.REVOKE) {
-          const sm = this.store.find(chatId, id);
-          if (sm) this.markDeleted(chatId, sm); // unknown originals are handled by handleRevokeMessage (it has the original key)
+          this.revokeId(chatId, id); // unknown originals are handled by handleRevokeMessage (it has the original key)
           continue;
         }
         const lu = update.message?.liveLocationMessage ?? update.message?.locationMessage;
@@ -1554,7 +1675,11 @@ class WhatsAppConnector implements Connector {
           const text = ed ? this.withMentions(ed.text, ed.context) : undefined;
           if (text !== undefined) {
             const at = toIso(num(update.messageTimestamp));
-            this.patch(chatId, id, (s) => { s.m.text = text; s.m.editedAt = at; return { text, editedAt: at }; });
+            this.patch(chatId, id, (s) => {
+              const part = s.parts?.find((p) => p.id === id); // the caption of one picture of an album
+              if (part) { part.text = text; s.m.text = albumText(s.parts!); } else s.m.text = text;
+              s.m.editedAt = at; return { text: s.m.text, editedAt: at };
+            });
           }
           continue;
         }
@@ -1592,7 +1717,7 @@ class WhatsAppConnector implements Connector {
       if ("keys" in d) {
         for (const k of d.keys) {
           const chatId = this.chatIdOf(k);
-          if (chatId && k.id) this.patch(chatId, k.id, (s) => { s.m.deleted = true; s.m.text = ""; delete s.m.reactions; return { deleted: true, text: "", reactions: [] }; });
+          if (chatId && k.id) this.revokeId(chatId, k.id);
         }
       } else {
         const j = this.cj(d.jid);
@@ -1640,13 +1765,13 @@ class WhatsAppConnector implements Connector {
       r[status === "read" ? "read" : "delivered"] = when;
       this.store.touch();
       if (betterStatus(s.m.status, status)) s.m.status = status;
-      this.emit({ type: "receipt", data: { chatId, messageId, status, by: by!, at: when } });
+      this.emit({ type: "receipt", data: { chatId, messageId: s.m.id, status, by: by!, at: when } });
       return;
     }
     if (!betterStatus(s.m.status, status)) return;
     s.m.status = status;
     this.store.touch();
-    this.emit({ type: "receipt", data: { chatId, messageId, status } });
+    this.emit({ type: "receipt", data: { chatId, messageId: s.m.id, status } });
   }
   /** WebMessageInfo.userReceipt (history) -> receipts, canonical ids, bounded, my own devices left out. */
   private receiptsOf(chatId: string, list: { userJid?: string | null; receiptTimestamp?: unknown; readTimestamp?: unknown; playedTimestamp?: unknown }[] | null | undefined): { id: string; delivered?: string; read?: string }[] {
@@ -1880,6 +2005,7 @@ class WhatsAppConnector implements Connector {
   reuploadTimeoutMs = 30_000;
   /** Test hook: the CDN download (Baileys' downloadContentFromMessage by default). */
   downloader: typeof downloadContentFromMessage = downloadContentFromMessage;
+  albumSend = ALBUM_SEND_ENABLED; // tests switch it on
   mediaFetcher: Fetcher = fetchFile;
 
   /** WhatsApp history import (core whatsappimport/): my own jids (phone number first) and the live LID -> phone-number map. Read-only. */
@@ -1917,7 +2043,8 @@ class WhatsAppConnector implements Connector {
       // CDN copy is gone: ask the phone to upload it again (needs the phone online), then retry once with the fresh path
       const sock = this.sock;
       if (!sock || !this.opened) throw reasoned("offline", "media expired on WhatsApp's servers and the account is not connected to ask the phone for it again");
-      try { await this.reuploadMedia(sock, chatId, s, d); } catch (e2) {
+      const part = s.parts?.find((p) => p.att === attachmentId); // an album picture: its own WhatsApp message (or its HD copy)
+      try { await this.reuploadMedia(sock, chatId, s, d, part && (part.hd && part.att.endsWith(".hd") ? part.hd : part.id)); } catch (e2) {
         const r = (e2 as { ours?: boolean }).ours ? (e2 as { reason?: string }).reason : undefined;
         dbg(`media-dl reupload failed: ${r ?? classifyReupload(e2)}`);
         if (r) throw e2;
@@ -1929,10 +2056,10 @@ class WhatsAppConnector implements Connector {
   }
 
   /** sock.updateMediaMessage on a minimal message built from the cached descriptor; the fresh directPath/url is stored back. */
-  private reuploadMedia(sock: WASocket, chatId: string, s: StoredMsg, d: AttDesc): Promise<void> {
+  private reuploadMedia(sock: WASocket, chatId: string, s: StoredMsg, d: AttDesc, waId?: string): Promise<void> {
     const run = () => this.peerWork(async () => {
       const content: Record<string, unknown> = { mediaKey: Buffer.from(d.mediaKey, "base64"), ...(d.directPath ? { directPath: d.directPath } : {}), ...(d.url ? { url: d.url } : {}) };
-      const msg = { key: this.keyOf(chatId, s), message: { [`${d.type}Message`]: content } } as unknown as WAMessage;
+      const msg = { key: this.keyOf(chatId, s, waId), message: { [`${d.type}Message`]: content } } as unknown as WAMessage;
       let timer: NodeJS.Timeout | undefined;
       const timeout = new Promise<never>((_, rej) => { timer = setTimeout(() => rej(reasoned("phone-offline", "the phone did not answer the media re-upload request (offline or no longer has the file)")), this.reuploadTimeoutMs); timer.unref?.(); });
       try { await Promise.race([sock.updateMediaMessage(msg), timeout]); } finally { if (timer) clearTimeout(timer); }
@@ -2089,10 +2216,19 @@ class WhatsAppConnector implements Connector {
     return this.sock;
   }
 
-  private keyOf(chatId: string, s: StoredMsg): WAMessageKey {
+  /**
+   * WhatsApp key of a stored message. An album (#125) is addressed by its first picture (a message every WhatsApp client shows,
+   * also those that do not group albums) unless `id` names another of its WhatsApp ids.
+   */
+  private keyOf(chatId: string, s: StoredMsg, id = s.parts?.find((p) => !p.deleted)?.id ?? s.m.id): WAMessageKey {
     const rj = s.rj ?? chatId;
     const participant = isGroupJid(chatId) ? (s.pj ?? (s.m.fromMe ? this.auth?.creds.me?.id : undefined)) : undefined;
-    return { remoteJid: rj, id: s.m.id, fromMe: s.m.fromMe, ...(participant ? { participant } : {}) };
+    return { remoteJid: rj, id, fromMe: s.m.fromMe, ...(participant ? { participant } : {}) };
+  }
+  /** Every WhatsApp message behind a stored one: an album's pictures and, when it was seen, its parent (#125). */
+  private keysOf(chatId: string, s: StoredMsg): WAMessageKey[] {
+    if (!s.parts) return [this.keyOf(chatId, s)];
+    return [...s.parts.filter((p) => !p.deleted).map((p) => p.id), ...(s.head ? [s.m.id] : [])].map((id) => this.keyOf(chatId, s, id));
   }
 
   async send(chatId: string, msg: OutgoingMessage): Promise<Message> {
@@ -2170,8 +2306,20 @@ class WhatsAppConnector implements Connector {
     const exp = this.ephemeralOf(chatId);
     let first: Message | undefined;
     if (msg.event) first = await this.sendEvent(chatId, msg.event);
+    // two or more pictures / videos go out as one album (#125); other parts as before, one message each
+    const albumIdx = this.albumSend ? contents.map((c, i) => (albumable(c) ? i : -1)).filter((i) => i >= 0) : [];
+    const inAlbum = new Set(albumIdx.length >= 2 ? albumIdx : []);
+    let quoteLeft = quoted; // the quote goes on the first part only
     for (let i = 0; i < contents.length; i++) {
-      const opts = { ...(i === 0 && quoted ? { quoted } : {}), ...(exp > 0 ? { ephemeralExpiration: exp } : {}) };
+      if (inAlbum.has(i)) {
+        if (i !== albumIdx[0]) continue;
+        const m = await this.sendAlbum(sock, chatId, albumIdx.map((k) => contents[k]!), quoteLeft, exp);
+        quoteLeft = undefined;
+        if (first) this.emit({ type: "message", data: m }); else first = m;
+        continue;
+      }
+      const opts = { ...(quoteLeft ? { quoted: quoteLeft } : {}), ...(exp > 0 ? { ephemeralExpiration: exp } : {}) };
+      quoteLeft = undefined;
       const r = await sock.sendMessage(chatId, contents[i]!, Object.keys(opts).length ? opts : undefined);
       if (!r) throw new Error("send failed");
       if (r.key.id && r.message) { this.sent.set(r.key.id, r.message); if (this.sent.size > 300) this.sent.delete(this.sent.keys().next().value!); }
@@ -2188,13 +2336,51 @@ class WhatsAppConnector implements Connector {
           this.err("poll-secret", new Error("poll creation message carried no secret"));
         }
       }
-      const m = this.ingest({ ...r, status: proto.WebMessageInfo.Status.SERVER_ACK }, false, i > 0, false);
+      const m = this.ingest({ ...r, status: proto.WebMessageInfo.Status.SERVER_ACK }, false, !!first, false);
       if (!m) throw new Error("sent message could not be mapped");
       if (m.chatId !== chatId) m.chatId = chatId;
       if (!first) first = m;
     }
     this.emit({ type: "chats-changed", data: { chatId } });
     return first!;
+  }
+
+  /** Test hook: builds (and uploads) one media message of an album; Baileys' own builder, the one sendMessage uses. */
+  mediaGen: (jid: string, content: AnyMessageContent, opts: Parameters<typeof generateWAMessage>[2]) => Promise<WAMessage> = generateWAMessage;
+
+  /**
+   * Several pictures / videos as one WhatsApp album (#125), the way WhatsApp sends one: first the parent `albumMessage` (expected
+   * counts; the quote), then every picture as a message of its own that names the parent (messageAssociation MEDIA_ALBUM).
+   * Baileys 6.7.24 has no API for it: built with its message builders and relayed. The quote also rides on the first picture, so
+   * clients that do not group albums still show it. Returns the album as ONE message (the parent's id), not emitted.
+   */
+  private async sendAlbum(sock: WASocket, chatId: string, items: AnyMessageContent[], quoted: WAMessage | undefined, exp: number): Promise<Message> {
+    const userJid = this.auth?.creds.me?.id ?? this.selfId();
+    const base = { userJid, ...(exp > 0 ? { ephemeralExpiration: exp } : {}) };
+    const images = items.filter((c) => "image" in (c as object)).length;
+    const head = generateWAMessageFromContent(chatId, { albumMessage: { expectedImageCount: images, expectedVideoCount: items.length - images } },
+      { ...base, messageId: generateMessageID(), ...(quoted ? { quoted } : {}) });
+    const headId = head.key.id!;
+    await sock.relayMessage(chatId, head.message!, { messageId: headId });
+    this.remember(headId, head.message!);
+    const own = (w: WAMessage): WAMessage => ({ ...w, key: { ...w.key, fromMe: true, remoteJid: w.key.remoteJid ?? chatId }, status: proto.WebMessageInfo.Status.SERVER_ACK });
+    this.intake(own(head), false, false, false);
+    const parentMessageKey = { remoteJid: chatId, fromMe: true, id: headId };
+    for (let i = 0; i < items.length; i++) {
+      const w = await this.mediaGen(chatId, items[i]!, { ...base, upload: sock.waUploadToServer, messageId: generateMessageID(), ...(i === 0 && quoted ? { quoted } : {}) });
+      if (!w.message || !w.key.id) throw new Error("send failed");
+      w.message.messageContextInfo = { ...(w.message.messageContextInfo ?? {}), messageAssociation: { associationType: proto.MessageAssociation.AssociationType.MEDIA_ALBUM, parentMessageKey } };
+      await sock.relayMessage(chatId, w.message, { messageId: w.key.id });
+      this.remember(w.key.id, w.message);
+      this.intake(own(w), false, false, false);
+    }
+    const s = this.store.data.msgs[chatId]?.find((x) => x.m.id === headId);
+    if (!s) throw new Error("sent album could not be mapped");
+    return { ...s.m, chatId };
+  }
+  /** What we sent, for Baileys' retry-on-failed-decrypt (getMessage). */
+  private remember(id: string, m: proto.IMessage) {
+    this.sent.set(id, m); if (this.sent.size > 300) this.sent.delete(this.sent.keys().next().value!);
   }
 
   /** Test hook: overrides for the link-preview fetcher (resolver / thumbnailer). Never set in production. */
@@ -2242,16 +2428,20 @@ class WhatsAppConnector implements Connector {
     const sock = this.live();
     const s = this.store.find(chatId, messageId);
     if (!s || !s.m.fromMe) throw new Error("can only edit own messages");
-    await sock.sendMessage(chatId, { text: newText, edit: this.keyOf(chatId, s) });
+    const part = s.parts?.find((p) => p.text && !p.deleted) ?? s.parts?.find((p) => !p.deleted); // an album: the caption is on one of its pictures
+    await sock.sendMessage(chatId, { text: newText, edit: this.keyOf(chatId, s, part?.id) });
     const at = new Date().toISOString();
-    this.patch(chatId, messageId, (x) => { x.m.text = newText; x.m.editedAt = at; return { text: newText, editedAt: at }; });
+    this.patch(chatId, messageId, (x) => {
+      if (part) { part.text = newText; x.m.text = albumText(x.parts!); } else x.m.text = newText;
+      x.m.editedAt = at; return { text: x.m.text, editedAt: at };
+    });
   }
 
   async delete(chatId: string, messageId: string): Promise<void> {
     const sock = this.live();
     const s = this.store.find(chatId, messageId);
     if (!s || !s.m.fromMe) throw new Error("can only delete own messages");
-    await sock.sendMessage(chatId, { delete: this.keyOf(chatId, s) });
+    for (const key of this.keysOf(chatId, s)) await sock.sendMessage(chatId, { delete: key }); // an album: every picture and its parent
     this.patch(chatId, messageId, (x) => { x.m.deleted = true; x.m.text = ""; delete x.m.attachments; delete x.att; delete x.m.reactions; return { deleted: true, text: "", reactions: [] }; });
   }
 
@@ -2261,7 +2451,7 @@ class WhatsAppConnector implements Connector {
 
   /** My own other device read up to `messageId`: everything incoming at or before it is read here too. */
   private readElsewhere(chatId: string, messageId: string) {
-    const arr = this.store.data.msgs[chatId] ?? [], idx = arr.findIndex((s) => s.m.id === messageId), c = this.store.data.chats[chatId];
+    const arr = this.store.data.msgs[chatId] ?? [], t = this.store.find(chatId, messageId), idx = t ? arr.indexOf(t) : -1, c = this.store.data.chats[chatId];
     if (idx < 0 || !c) return;
     const left = arr.slice(idx + 1).filter((s) => !s.m.fromMe && !s.m.system).length;
     if (c.unread === left || (c.unread ?? 0) < left) return;
@@ -2281,7 +2471,7 @@ class WhatsAppConnector implements Connector {
       const c0 = this.store.data.chats[chatId]; if (c0 && c0.unread) { c0.unread = 0; this.store.touch(); this.emit({ type: "chats-changed", data: { chatId } }); }
       return;
     }
-    const keys = arr.slice(Math.max(0, idx - 99), idx + 1).filter((s) => !s.m.fromMe).map((s) => this.keyOf(chatId, s));
+    const keys = arr.slice(Math.max(0, idx - 99), idx + 1).filter((s) => !s.m.fromMe).flatMap((s) => this.keysOf(chatId, s)); // an album: each picture
     if (keys.length) await sock.readMessages(keys);
     await markChat(this.keyOf(chatId, arr[idx]!) as { remoteJid: string; id: string; fromMe: boolean; participant?: string }, Math.floor((Date.parse(arr[idx]!.m.time) || Date.now()) / 1000));
     const c = this.store.data.chats[chatId];
@@ -2334,6 +2524,8 @@ class WhatsAppConnector implements Connector {
     return j;
   }
 
+  /** Account list name: the phone number (+...), as the profile shows it. */
+  accountName() { const pn = this.selfPn; return pn ? "+" + pn.slice(0, pn.indexOf("@")) : undefined; }
   async getProfile(): Promise<Profile> {
     const sock = this.live();
     const own = this.ownJid();

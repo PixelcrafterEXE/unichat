@@ -187,10 +187,13 @@ test("home-device proxy: B lists chats, loads history, sends via A, receives eve
   mkdirSync(join(A.dir, "accounts", "sigfake-1"), { recursive: true }); writeFileSync(join(A.dir, "accounts", "sigfake-1", "session.secret"), "SECRET-SESSION");
   await pairUp(A, B);
   await until(() => B.store.listAccounts().some((a) => a.id === "sigfake-1"), "account archive on B");
+  await until(async () => (await B.call("snapshot")).chats.some((c: any) => c.id === "sigfake-1:c1" && !c.readOnly), "on by default (#126): B uses it by itself, nothing to turn on or accept");
+  await A.call("syncSetProxyShare", { accountId: "sigfake-1", enabled: false });
+  await until(async () => !(await B.call("syncStatus")).proxy.offers.length, "turned off on A: no longer offered");
   await assert.rejects(B.call("syncUseProxy", { deviceId: A.svc.status().deviceId, accountId: "sigfake-1" }), /does not offer/);
   await A.call("syncSetProxyShare", { accountId: "sigfake-1", enabled: true });
   await until(async () => (await B.call("syncStatus")).proxy.offers.length === 1, "offer visible on B");
-  await B.call("syncUseProxy", { deviceId: A.svc.status().deviceId, accountId: "sigfake-1" });
+  await B.call("syncUseProxy", { deviceId: A.svc.status().deviceId, accountId: "sigfake-1" }).catch(() => {}); // may already be in use again automatically
   const events: string[] = []; B.hub.subscribe((e, d: any) => { if (e === "message") events.push(d.text); });
   await until(async () => (await B.call("snapshot")).chats.some((c: any) => c.id === "sigfake-1:c1" && !c.readOnly), "B lists A's chats live");
   const hist = await B.call("history", { chatId: "sigfake-1:c1", limit: 20 }); assert.ok(hist.some((m: any) => m.text === "old hello"));
