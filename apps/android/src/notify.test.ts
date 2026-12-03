@@ -18,6 +18,8 @@ test("notification rules: muted chat/space, own, historical, privacy modes", () 
   const gs = buildNotification({ id: "m", chatId: "a:2", sender: "Bob", text: "yo" }, snap, "sender")!;
   assert.deepEqual([gs.text, gs.sender], ["New message", undefined], "sender mode does not reveal the text");
   assert.equal(summarize({ id: "x", chatId: "c", attachments: [{ kind: "voice" }] }), "Voice message");
+  assert.equal(summarize({ id: "x", chatId: "c", viewOnce: true, viewOnceKind: "video", text: "", attachments: [{ kind: "video" }] }), "View once video"); // never the caption or the plain media label
+  assert.equal(summarize({ id: "x", chatId: "c", viewOnce: true, text: "" }), "View once media");
 });
 
 const n = { chatId: "a:1", messageId: "m", title: "Alice", body: "hi" };

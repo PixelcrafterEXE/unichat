@@ -1,7 +1,7 @@
 // Pinned messages: the data hook, the bar at the top of a conversation and the list in the chat info panel.
 import { useEffect, useMemo, useState } from "react";
 import { Pin, PinOff, X } from "./icons";
-import type { Message } from "./types";
+import { viewOnceLabel, type Message } from "./types";
 import { core, fmtDate, fmtTime } from "./util";
 import "./pins.css";
 
@@ -11,6 +11,7 @@ const at = (m: Message) => m.pinnedAt ?? m.time;
 export const pinDurationLabel = (s: number) => (s === 0 ? "Until removed" : s % 86400 === 0 ? (s / 86400 === 1 ? "24 hours" : `${s / 86400} days`) : s % 3600 === 0 ? `${s / 3600} hours` : `${Math.round(s / 60)} minutes`);
 /** One line of a message for the bar and the list: its text, else what it carries. */
 export function pinPreview(m: Message): string {
+  if (m.viewOnce) return viewOnceLabel(m.viewOnceKind);
   const t = (m.text || "").replace(/\s+/g, " ").trim();
   if (t) return t;
   const a = m.attachments?.[0];

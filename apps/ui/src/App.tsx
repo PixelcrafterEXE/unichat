@@ -2,7 +2,7 @@ import { Fragment, Suspense, lazy, useEffect, useMemo, useRef, useState } from "
 import { initSyncLink, offerSyncLink } from "./syncLink";
 import { StatusDots, focusAccount , settingsNav } from "./StatusDots";
 import { offlineLine, sourceOf, timeoutNote } from "./loadsource";
-import { capsOf, type Account, type Chat, type Contact, type LoginPrompt, type Message, type ProviderInfo, type RailGroup, type Space, type UserCategory } from "./types";
+import { capsOf, viewOnceLabel, type Account, type Chat, type Contact, type LoginPrompt, type Message, type ProviderInfo, type RailGroup, type Space, type UserCategory } from "./types";
 import { CategoryModal, CategoryPickModal } from "./Categories";
 import { X } from "./icons";
 import { setToken } from "./api";
@@ -273,7 +273,7 @@ export default function App() {
         const stale = !!d.historical || Date.now() - Date.parse(d.time) > 2 * 60_000; // network notices ("safety number changed") neither move the chat up nor count as unread (d.system)
         if (!d.fromMe) setTyping((t) => ((t[k] ?? []).includes(d.senderId) ? { ...t, [k]: t[k].filter((x) => x !== d.senderId) } : t));
         const open = openRef.current === k && document.hasFocus();
-        setChats((cs) => cs.map((c) => (c.id === d.chatId || c.id === d.mergeId ? { ...c, ...(stale || d.system ? {} : { preview: d.text || c.preview, lastMessageAt: d.time, unread: d.fromMe || open ? c.unread : (c.unread ?? 0) + 1 }) } : c)));
+        setChats((cs) => cs.map((c) => (c.id === d.chatId || c.id === d.mergeId ? { ...c, ...(stale || d.system ? {} : { preview: (d.viewOnce ? viewOnceLabel(d.viewOnceKind) : d.text) || c.preview, lastMessageAt: d.time, unread: d.fromMe || open ? c.unread : (c.unread ?? 0) + 1 }) } : c)));
         if (!d.fromMe && !open && !stale && listReadyRef.current && chatsRef.current.some((c) => c.id === k || c.id === d.chatId) && settingsRef.current.notifications && !mutedRef.current.has(k) && (settingsRef.current.notifyScope !== "starred" || chatsRef.current.some((c) => (c.id === k || c.id === d.chatId) && c.starred)) && "Notification" in window && Notification.permission === "granted")
           { const mode = settingsRef.current.notifyContent; const title = mode === "hidden" ? "UniChat" : (d.mergeId && chatsRef.current.find((c) => c.id === d.mergeId)?.name) || d.sender || "New message";
             // The chat's avatar is the notification icon (not in "hidden" mode, and the app icon stays when there is none or it is slow to load).
@@ -281,7 +281,7 @@ export default function App() {
               // one notification per chat that collects its unread messages (newest last; "+N more" above the last five)
               const tag = mode === "hidden" ? "unichat" : k, acc = noteLines.current.get(tag) ?? { lines: [], n: 0 };
               const kind = chatsRef.current.find((c) => c.id === k)?.kind, inGroup = kind === "group" || kind === "channel";
-              acc.n++; if (mode === "full") { acc.lines.push((inGroup && d.sender ? d.sender + ": " : "") + (d.text || "Attachment")); if (acc.lines.length > 5) acc.lines.shift(); }
+              acc.n++; if (mode === "full") { acc.lines.push((inGroup && d.sender ? d.sender + ": " : "") + (d.viewOnce ? viewOnceLabel(d.viewOnceKind) : d.text || "Attachment")); if (acc.lines.length > 5) acc.lines.shift(); }
               noteLines.current.set(tag, acc);
               const body = mode === "full" ? (acc.n > acc.lines.length ? `+${acc.n - acc.lines.length} more\n` : "") + acc.lines.join("\n") : acc.n > 1 ? `${acc.n} new messages` : "New message";
               const nt = new Notification(title, { body, tag, ...(icon ? { icon } : {}) }); const prev = liveNotes.current.get(k); liveNotes.current.set(k, nt); prev?.close(); // replaced, not dismissed: its lines live on in `nt`

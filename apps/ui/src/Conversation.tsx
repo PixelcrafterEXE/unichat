@@ -1,7 +1,7 @@
 import { createPortal } from "react-dom";
 import { Suspense, lazy, forwardRef, memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { viaNote } from "./relay";
-import { capsOf, cardsOf, type Account, type Attachment, type Capabilities, type Card, type Chat, type Contact, type Location, type Message, type ProviderInfo, type SharedContact } from "./types";
+import { capsOf, cardsOf, viewOnceLabel, type Account, type Attachment, type Capabilities, type Card, type Chat, type Contact, type Location, type Message, type ProviderInfo, type SharedContact } from "./types";
 import { measureMedia, isGif } from "./measure";
 import { placeholderOf } from "../../../packages/core/src/placeholder";
 import { hasMarkup } from "./markup";
@@ -10,7 +10,7 @@ import { placeholderNotice, withOldWaitingGivenUp } from "./waiting";
 import { withoutHdTwins } from "./hdpairs";
 import { RichText } from "./RichText";
 import { wireAttachment, canOpenFiles, openAttachment, copyText, downloadText, icsOf, vcardOf, Avatar, CustomEmoji, Linkified, ProviderIcon, QUICK, isCoarse, sq, useLongPress, Ticks, color, core, dayLabel, fmtBytes, fmtDateTime, fmtTime, kindOf, loadAttachment, useAttachment, useNearView, type Settings } from "./util";
-import { MoreHorizontal, Camera, Check, ChevronDown, Calendar, Clock3, Phone, ShoppingBag, List as ListIcon, CreditCard, ExternalLink, Users as UsersIcon, MousePointerClick, FileQuestion, BarChart3, CheckCircle2, Circle, CheckSquare, Square, Info, LogOut, MessageSquareWarning, RotateCcw, ArrowDown, AlertCircle, Ban, Copy, Download, FileText, Forward, ImageIcon, MapPin, Mic, Paperclip, Pencil, Play, Plus, Reply, SendHorizontal, Smile, SmilePlus, Trash2, User, X } from "./icons";
+import { MoreHorizontal, Camera, Check, ChevronDown, Calendar, Clock3, Phone, ShoppingBag, List as ListIcon, CreditCard, ExternalLink, Users as UsersIcon, MousePointerClick, FileQuestion, BarChart3, CheckCircle2, Circle, CheckSquare, Square, Info, LogOut, MessageSquareWarning, RotateCcw, ArrowDown, AlertCircle, Ban, Copy, Download, FileText, Forward, ImageIcon, MapPin, Mic, Paperclip, Pencil, Play, Plus, Reply, SendHorizontal, Smile, SmilePlus, Trash2, User, X, Eye, EyeOff } from "./icons";
 import { ReactorsModal, loadMembers, useNames } from "./Reactors";
 import type { VoiceClip } from "./Voice";
 const MessageInfoModal = lazy(() => import("./MessageInfo").then((m) => ({ default: m.MessageInfoModal })));
@@ -23,6 +23,7 @@ import { ExpiryMark } from "./Disappearing";
 import { PinnedBar, pinDurationLabel, usePins } from "./Pins";
 import { loadingLine, type LoadSource } from "./loadsource";
 import { ContactModal, EventModal, ScheduleModal, ForwardModal, Lightbox, LocationModal, PollModal } from "./Modals";
+import "./viewonce.css";
 
 interface Props {
   chat: Chat; messages: Message[]; typing: string[]; caps?: Capabilities; settings: Settings; chats: Chat[];
@@ -426,6 +427,7 @@ function Composer({ chat, target, viaSelect, caps, settings, reply, editing, kno
   const [text, setTextRaw] = useState(() => drafts.get(chat.id) ?? "");
   const setText = (v: string | ((t: string) => string)) => setTextRaw((t) => { const n = typeof v === "function" ? v(t) : v; n ? drafts.set(chat.id, n) : drafts.delete(chat.id); return n; });
   const [pending, setPending] = useState<Pending[]>([]);
+  const [viewOnce, setViewOnce] = useState(false); // send the one picked photo / video as view-once (#115)
   const [menu, setMenu] = useState(false);
   const [emoji, setEmoji] = useState(false);
   /** emoji from the picker go in at the caret; the focus stays in the picker (more emojis, keyboard), Escape returns it to the textarea */
@@ -488,9 +490,10 @@ function Composer({ chat, target, viaSelect, caps, settings, reply, editing, kno
     // show it right away (pending); the real message replaces it when the backend answers (App matches by chat + text, or by this id)
     const pid = "pend-" + full.clientId;
     const shown: (string | undefined)[] = (full.attachments ?? []).map((a: any) => (a.kind === "image" && a.blob ? URL.createObjectURL(a.blob) : undefined));
-    onSent({ id: pid, chatId: target.id, sender: "You", senderId: "me", fromMe: true, status: "sending", time: new Date().toISOString(), text: full.text ?? "", location: full.location, contacts: full.contacts,
+    const vo = full.viewOnce ? { viewOnce: true, viewOnceKind: full.attachments?.[0]?.kind === "video" ? "video" as const : "image" as const } : undefined; // shown as a view-once bubble right away, never as the picture
+    onSent({ id: pid, chatId: target.id, sender: "You", senderId: "me", fromMe: true, status: "sending", time: new Date().toISOString(), text: full.text ?? "", location: full.location, contacts: full.contacts, ...vo,
       replyTo: reply && reply.id === full.replyToMessageId ? { messageId: reply.id, sender: reply.sender, textPreview: reply.text.slice(0, 80) || "Attachment" } : undefined,
-      attachments: full.attachments?.map((a: any, i: number) => ({ id: "l" + i, kind: a.kind, mime: a.mime, name: a.name, durationMs: a.durationMs, thumbnailDataUrl: shown[i] })) });
+      attachments: vo ? undefined : full.attachments?.map((a: any, i: number) => ({ id: "l" + i, kind: a.kind, mime: a.mime, name: a.name, durationMs: a.durationMs, thumbnailDataUrl: shown[i] })) });
     const sent = (m: Message, id: string) => { onSent(m, id); setTimeout(() => shown.forEach((u: string | undefined) => u && URL.revokeObjectURL(u)), 5000); };
     try {
       const wire = []; for (const a of full.attachments ?? []) wire.push(await wireAttachment(a)); // one after the other: never two files as base64 at once
@@ -499,8 +502,8 @@ function Composer({ chat, target, viaSelect, caps, settings, reply, editing, kno
     catch (e: any) { // keep a failed placeholder in the timeline with Retry / Discard
       const id = "local-" + Date.now() + Math.random().toString(36).slice(2, 6);
       failedSends.set(id, { payload: full, error: e?.message ?? String(e) });
-      sent({ id, chatId: target.id, sender: "You", senderId: "me", fromMe: true, status: "failed", time: new Date().toISOString(), text: full.text ?? "", location: full.location, contacts: full.contacts,
-        attachments: full.attachments?.map((a: any, i: number) => ({ id: "l" + i, kind: a.kind, mime: a.mime, name: a.name })) }, pid);
+      sent({ id, chatId: target.id, sender: "You", senderId: "me", fromMe: true, status: "failed", time: new Date().toISOString(), text: full.text ?? "", location: full.location, contacts: full.contacts, ...vo,
+        attachments: vo ? undefined : full.attachments?.map((a: any, i: number) => ({ id: "l" + i, kind: a.kind, mime: a.mime, name: a.name })) }, pid);
     }
   };
 
@@ -514,9 +517,15 @@ function Composer({ chat, target, viaSelect, caps, settings, reply, editing, kno
     const mentions = canMention ? mentionsIn(t, picked()) : [];
     draftMentions.delete(chat.id); setMq(undefined);
     const atts = await Promise.all(pending.map(async (f) => ({ kind: f.kind, mime: f.mime, name: f.name, blob: f.blob, ...(await measureMedia(f.blob, f.kind)), ...(isGif(f.mime, f.name) ? { gif: true } : {}) })));
+    const once = viewOnce && canViewOnce;
     for (const f of pending) if (f.preview) URL.revokeObjectURL(f.preview);
-    setText(""); setPending([]);
+    setText(""); setPending([]); setViewOnce(false);
     if (typingTimer.current) { clearTimeout(typingTimer.current); typingTimer.current = undefined; core.call("setTyping", { chatId: target.id, typing: false }).catch(() => {}); }
+    if (once) { // view-once media goes without a caption (not every network has one): the text follows as its own message
+      await sendRaw({ text: "", attachments: atts, viewOnce: true });
+      if (t) await sendRaw({ text: t, ...(mentions.length ? { mentions } : {}) });
+      return;
+    }
     await sendRaw({ text: t, attachments: atts.length ? atts : undefined, ...(mentions.length ? { mentions } : {}) });
   };
 
@@ -528,6 +537,9 @@ function Composer({ chat, target, viaSelect, caps, settings, reply, editing, kno
       typingTimer.current = setTimeout(() => { typingTimer.current = undefined; core.call("setTyping", { chatId: target.id, typing: false }).catch(() => {}); }, 4000);
     }
   };
+
+  // view-once (#115): one photo or video, on a network that sends it, from the device that holds the login (never through another device)
+  const canViewOnce = !!caps?.viewOnceSend && !viaInfo && !editing && pending.length === 1 && (pending[0]!.kind === "image" || pending[0]!.kind === "video") && !isGif(pending[0]!.mime, pending[0]!.name);
 
   const sendVoice = async (c: VoiceClip) => {
     await sendRaw({ text: "", attachments: [{ kind: "voice", mime: c.mime, name: c.name, blob: c.blob, durationMs: c.durationMs, waveform: c.waveform }] });
@@ -550,7 +562,8 @@ function Composer({ chat, target, viaSelect, caps, settings, reply, editing, kno
       {!!pending.length && (
         <div className="pendingbar">{pending.map((f) => (
           <div key={f.id} className="pend">{f.preview ? <img src={f.preview} alt="" /> : <FileText size={22} />}<span className="pn">{f.name}</span>
-            <button className="icon" onClick={() => { if (f.preview) URL.revokeObjectURL(f.preview); setPending((p) => p.filter((x) => x.id !== f.id)); }}><X size={14} /></button></div>))}</div>)}
+            <button className="icon" onClick={() => { if (f.preview) URL.revokeObjectURL(f.preview); setPending((p) => p.filter((x) => x.id !== f.id)); }}><X size={14} /></button></div>))}
+          {canViewOnce && <label className="votoggle" title="They can open it once. UniChat cannot stop them from taking a screenshot."><input type="checkbox" data-act="view-once" checked={viewOnce} onChange={(e) => setViewOnce(e.target.checked)} /><Eye size={14} /> View once</label>}</div>)}
       {rec ? (
         <Suspense fallback={<div className="composer ro"><span className="spinner" /></div>}><VoiceRecorder onCancel={() => setRec(false)} onSend={sendVoice} /></Suspense>
       ) : (
@@ -698,7 +711,7 @@ function MessageView(p: {
   const del = () => { if (confirm("Delete this message for everyone?")) core.call("delete", { chatId: m.chatId, messageId: m.id }).catch(err); };
   // Android only: hand the message to the system share sheet. An attachment has to travel as bytes, because the archive is
   // encrypted and no other app can read it; the native side writes the copy and shares it as a content:// URI (issue #82).
-  const canShare = !!(window as any).UnimsgNative && !m.deleted && (!!m.text || !!m.attachments?.length);
+  const canShare = !!(window as any).UnimsgNative && !m.deleted && !m.viewOnce && (!!m.text || !!m.attachments?.length);
   const share = async () => {
     try {
       const a = m.attachments?.[0];
@@ -712,9 +725,10 @@ function MessageView(p: {
   const badge = p.net && p.showNet && <span className="netbadge" title={p.net.title}><ProviderIcon provider={p.net.provider} size={14} title={p.net.title} /></span>;
   const name = m.fromMe ? "You" : chat.kind === "dm" ? chat.name : m.sender || m.senderId; // your alias wins in 1:1 chats
   // "[Photo]"-style stand-in text: hidden when the real media is there, a proper "not available" card when it is not
-  const cards = cardsOf(m), atts = m.attachments ?? [];
+  const vo = !!m.viewOnce && !m.deleted; // view-once: its own bubble, never the media inline (#115)
+  const cards = cardsOf(m), atts = vo ? [] : m.attachments ?? [];
   const hasRich = !!atts.length || !!cards.length || !!m.location || !!m.poll || !!m.contacts?.length;
-  const ph = m.deleted ? undefined : placeholderOf(m.text), missing = ph && !hasRich ? ph : undefined, text = ph ? "" : m.text;
+  const ph = m.deleted || vo ? undefined : placeholderOf(m.text), missing = ph && !hasRich ? ph : undefined, text = ph || vo ? "" : m.text;
   const isPic = (a: Attachment) => a.kind === "image" || a.kind === "video" || !!a.gif || a.kind === "sticker";
   const mediaOnly = !!atts.length && atts.every(isPic) && !cards.length && !m.location && !m.poll && !m.contacts?.length;
   const mediaFirst = !!text && mediaOnly; // a caption sits under its picture
@@ -749,7 +763,7 @@ function MessageView(p: {
         {!p.grouped && <div className="meta"><b className={chat.kind !== "dm" && !m.fromMe && chat.provider !== "mesh" ? "linkname" : ""} onClick={chat.kind !== "dm" && !m.fromMe && chat.provider !== "mesh" ? () => p.onPerson(m.senderId, name) : undefined}>{name}</b><time>{fmtTime(m.time)}</time>{badge}</div>}
         {m.forwarded && <div className="fwd"><Forward size={12} /> Forwarded</div>}
         {m.replyTo && <button className="quote linkquote" title="Show the original message" onClick={() => p.onJump(m.replyTo!.messageId, m.chatId)}><Reply size={12} /> {m.replyTo.sender && <b>{m.replyTo.sender}: </b>}{m.replyTo.textPreview}</button>}
-        {m.deleted ? <p className="deleted"><Ban size={14} /> This message was deleted</p> : <>
+        {m.deleted ? <p className="deleted"><Ban size={14} /> This message was deleted</p> : vo ? <ViewOnceCard m={m} canOpen={!!caps?.viewOnce} /> : <>
           {mediaFirst && attsEl}
           {textEl}
           {!mediaFirst && attsEl}
@@ -774,7 +788,7 @@ function MessageView(p: {
         <div className="actions">
           {caps?.reactions && <button title="React" onClick={() => setPicker(!picker)}><SmilePlus size={16} /></button>}
           {caps?.replies && <button title="Reply" onClick={p.onReply}><Reply size={16} /></button>}
-          <button title="Forward" onClick={p.onForward}><Forward size={16} /></button>
+          {!m.viewOnce && <button title="Forward" onClick={p.onForward}><Forward size={16} /></button>}
           {m.text && <button title="Copy text" onClick={() => void copyText(m.text).catch(() => {})}><Copy size={16} /></button>}
           {m.fromMe && caps?.edits && m.text && <button title="Edit" onClick={p.onEdit}><Pencil size={16} /></button>}
           {m.fromMe && caps?.deletes && <button title="Delete" onClick={del}><Trash2 size={16} /></button>}
@@ -927,8 +941,8 @@ function MessageMenu(p: { onMore: () => void; onReactors: () => void; onSelect: 
   const Item = ({ icon, label, onClick, danger }: { icon: React.ReactNode; label: string; onClick: () => void; danger?: boolean }) =>
     <button className={danger ? "dangeritem" : ""} onClick={go(onClick)}>{icon}{label}</button>;
   const failed = m.status === "failed";
-  const copyImage = m.attachments?.find((a) => a.kind === "image");
-  const openable = canOpenFiles() ? m.attachments?.find((a) => a.kind === "file") : undefined;
+  const copyImage = m.viewOnce ? undefined : m.attachments?.find((a) => a.kind === "image"); // view-once media is never saved, opened elsewhere or forwarded
+  const openable = canOpenFiles() && !m.viewOnce ? m.attachments?.find((a) => a.kind === "file") : undefined;
   return (
     <div ref={ref} className="ctxmenu" style={{ left: pos.left, top: pos.top }} onMouseDown={(e) => e.stopPropagation()} onContextMenu={(e) => e.preventDefault()} role="menu">
       {!m.deleted && !!m.reactions?.length && <Item icon={<SmilePlus size={15} />} label="Who reacted…" onClick={p.onReactors} />}
@@ -938,7 +952,7 @@ function MessageMenu(p: { onMore: () => void; onReactors: () => void; onSelect: 
       {!m.deleted && !failed && <>
         {caps?.replies && <Item icon={<Reply size={15} />} label="Reply" onClick={p.onReply} />}
         {caps?.privateReply && p.onReplyPrivately && <Item icon={<Reply size={15} />} label="Reply privately" onClick={p.onReplyPrivately} />}
-        <Item icon={<Forward size={15} />} label="Forward" onClick={p.onForward} />
+        {!m.viewOnce && <Item icon={<Forward size={15} />} label="Forward" onClick={p.onForward} />}
         {p.canShare && <Item icon={<ExternalLink size={15} />} label="Share…" onClick={p.onShare} />}
         <Item icon={<CheckSquare size={15} />} label="Select" onClick={p.onSelect} />
         {caps?.pinMessages && (m.pinned ? <Item icon={<PinOffIcon size={15} />} label="Unpin" onClick={() => p.onPin(false)} />
@@ -955,6 +969,51 @@ function MessageMenu(p: { onMore: () => void; onReactors: () => void; onSelect: 
       <div className="ctxinfo">{fmtDateTime(m.time, undefined, true)}{m.fromMe && m.status ? ` · ${m.status}` : ""}{m.editedAt ? " · edited" : ""}</div>
     </div>
   );
+}
+
+/**
+ * View-once media (#115): "View once photo" until opened, then "Opened". Opening asks the backend once (it marks the message opened
+ * before it answers), shows the media full screen and keeps it only in memory; closing the viewer drops it.
+ */
+function ViewOnceCard({ m, canOpen }: { m: Message; canOpen: boolean }) {
+  const [busy, setBusy] = useState(false);
+  const [shown, setShown] = useState<{ url: string; mime: string; kind?: string; caption?: string }>();
+  const label = viewOnceLabel(m.viewOnceKind);
+  const Icon = m.viewOnceKind === "video" ? Play : m.viewOnceKind === "voice" ? Mic : ImageIcon;
+  const state = m.viewOnceOpened ? "opened" : m.fromMe ? "sent" : m.attachments?.length && canOpen ? "ready" : "phone";
+  const open = async () => {
+    if (busy) return; setBusy(true);
+    try {
+      const r = await core.call("openViewOnce", { chatId: m.chatId, messageId: m.id });
+      const bin = atob(r.dataBase64), u8 = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+      setShown({ url: URL.createObjectURL(new Blob([u8], { type: r.mime })), mime: r.mime, kind: r.kind, caption: r.caption });
+    } catch (e) { err(e); } finally { setBusy(false); }
+  };
+  const close = () => { if (shown) URL.revokeObjectURL(shown.url); setShown(undefined); };
+  const sub = state === "opened" ? label : state === "sent" ? "Only they can open it" : state === "ready" ? (busy ? "Opening…" : "Tap to open. It can be viewed once.") : "Open it on your phone";
+  const body = <><span className="voic">{state === "opened" ? <EyeOff size={18} /> : <Icon size={18} />}</span><span className="vot"><b>{state === "opened" ? "Opened" : label}</b><small>{sub}</small></span></>;
+  return <>
+    {state === "ready" ? <button type="button" className="viewonce" data-viewonce={state} onClick={open} disabled={busy}>{body}</button>
+      : <div className="viewonce" data-viewonce={state}>{body}</div>}
+    {shown && createPortal(<ViewOnceViewer {...shown} onClose={close} />, document.body)}
+  </>;
+}
+
+/** The one-time viewer: full screen, no download / save / share / copy, no context menu, nothing kept after closing. It cannot stop screenshots. */
+function ViewOnceViewer({ url, mime, kind, caption, onClose }: { url: string; mime: string; kind?: string; caption?: string; onClose: () => void }) {
+  useEffect(() => { const k = (e: KeyboardEvent) => e.key === "Escape" && onClose(); addEventListener("keydown", k); return () => removeEventListener("keydown", k); }, [onClose]);
+  const video = kind === "video" || mime.startsWith("video/"), audio = !video && (kind === "voice" || mime.startsWith("audio/"));
+  const block = (e: React.SyntheticEvent) => { e.preventDefault(); e.stopPropagation(); };
+  const keep = (e: React.SyntheticEvent) => e.stopPropagation(); // a portal: React would hand its events to the message bubble (menu, long press, swipe to reply)
+  return (
+    <div className="lightbox voviewer" role="dialog" aria-label="View once" data-viewonce-viewer onContextMenu={block} onDragStart={block} onCopy={block} onClick={keep} onMouseDown={keep} onTouchStart={keep} onTouchMove={keep} onTouchEnd={keep}>
+      <div className="vohead"><Eye size={16} /> View once<button type="button" className="icon" aria-label="Close" data-act="close-viewonce" onClick={onClose}><X size={20} /></button></div>
+      {video ? <video src={url} autoPlay playsInline controls controlsList="nodownload noremoteplayback noplaybackrate" disablePictureInPicture disableRemotePlayback aria-label="View once video" />
+        : audio ? <audio src={url} autoPlay controls controlsList="nodownload" aria-label="View once voice message" />
+        : <img src={url} alt="View once photo" draggable={false} />}
+      {caption && <p className="vocap">{caption}</p>}
+      <small className="vonote">It is gone from UniChat when you close this. UniChat cannot stop screenshots or photos of the screen.</small>
+    </div>);
 }
 
 function AttachmentView({ chat, m, a, auto, onImage, size }: { size: number; chat: Chat; m: Message; a: Attachment; auto: boolean; onImage: (i: { url: string; name?: string; video?: boolean }) => void }) {
