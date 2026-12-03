@@ -2,6 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { withoutHdTwins } from "./hdpairs";
+import { hdTwinsToHide } from "../../../packages/core/src/hdpairs";
 import type { Message } from "./types";
 
 const wa = () => "whatsapp";
@@ -26,4 +27,10 @@ test("two real pictures are never merged", () => {
   for (const other of [pic("o", 5, 1200, 1600, false), pic("o", 5, 3000, 4000, true), pic("o", 5, 4000, 3000, false), pic("o", 40, 3000, 4000, false), pic("o", 5, 3000, 4000, false, { text: "another" }), pic("o", 5, 3000, 4000, false, { senderId: "z" }), pic("o", 5, 3000, 4000, false, { fromMe: true })])
     assert.deepEqual(ids([sd, other]), ["sd", "o"]);
   assert.deepEqual(ids([sd, pic("sd2", 2, 1200, 1600, true), pic("h1", 5, 3000, 4000, false), pic("h2", 7, 3000, 4000, false)]), ["h1", "h2"], "two pairs in a row");
+});
+test("the shared media uses the same rule (core hdTwinsToHide); a reply outside the list counts when given as `quoted`", () => {
+  const sd = pic("sd", 0, 1200, 1600, true), hd = pic("hd", 5, 3000, 4000, false), isWa = () => true;
+  assert.deepEqual([...hdTwinsToHide([sd, hd], isWa)], [sd]);
+  assert.deepEqual([...hdTwinsToHide([sd, hd], isWa, new Set(["sd"]))], [hd]);
+  assert.deepEqual([...hdTwinsToHide([sd, hd], () => false)], []);
 });
