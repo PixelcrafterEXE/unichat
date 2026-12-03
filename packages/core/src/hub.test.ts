@@ -643,22 +643,43 @@ test("attachments of a message in a merged chat load from the owning account; th
   t.done();
 });
 
-test("removing an account drops its chats from the merge; the merge survives with what remains and finally disappears", async () => {
+test("removing an account takes its chats out of the merge on this device only; the merge shows what remains, is hidden when nothing is left, and the stored merge keeps them", async () => {
   const t = await msetup([["ann", "Ann"], ["anna", "Anna B."], ["annie", "Annie"]]);
   const C = `${t.ids[2]}:annie`;
   t.feed(0, "a1", "keep A", "2026-01-01T10:00:00Z"); t.feed(1, "b1", "gone with B", "2026-01-01T10:01:00Z");
   const row = await t.call("mergeChats", { chatIds: [t.B, t.A, C], name: "Ann" });
   await t.call("setMergePrimary", { mergeId: row.id, chatId: t.B }); await t.call("setMergeVia", { mergeId: row.id, chatId: t.B });
+  const stored = structuredClone(t.store.listMerges());
   await t.call("removeAccount", { accountId: t.ids[1] });
   let snap = await t.call("snapshot"); let mine = snap.chats.find((c: Chat) => c.id === row.id);
   assert.deepEqual(mine.mergeMembers, [t.A, C]); assert.equal(mine.mergeSendVia, undefined);
   assert.equal(snap.merges[0].primary, t.A); assert.ok(!snap.merges[0].members.includes(t.B));
   assert.deepEqual(texts(await t.call("history", { chatId: row.id, limit: 9 })), ["keep A"]);
+  assert.deepEqual(t.store.listMerges(), stored, "nothing is written (the stored merge is shared with the other devices)");
+  // an edit here keeps the member that is not on this device, with its place as primary and send target
+  await t.call("setMergeVia", { mergeId: row.id, chatId: C }); await t.call("setMergeVia", { mergeId: row.id, chatId: null });
+  await t.call("setMergeVia", { mergeId: row.id, chatId: C }); // the user's choice here wins over the one that is not on this device
+  assert.deepEqual([...t.store.listMerges()[0].members].sort(), [t.B, t.A, C].sort()); assert.equal(t.store.listMerges()[0].primary, t.B); assert.equal(t.store.listMerges()[0].sendVia, C);
   await t.call("removeAccount", { accountId: t.ids[2] }); // one member left: the merge keeps showing the archive
   snap = await t.call("snapshot"); mine = snap.chats.find((c: Chat) => c.id === row.id);
   assert.deepEqual(mine.mergeMembers, [t.A]); assert.deepEqual(texts(await t.call("history", { chatId: row.id, limit: 9 })), ["keep A"]);
   await t.call("removeAccount", { accountId: t.ids[0] });
-  assert.deepEqual(t.store.listMerges(), []); assert.deepEqual((await t.call("snapshot")).chats, []);
+  assert.deepEqual((await t.call("snapshot")).chats, []); assert.deepEqual(await t.call("merges"), [], "hidden");
+  assert.deepEqual([...t.store.listMerges()[0].members].sort(), [t.B, t.A, C].sort(), "still stored");
+  t.done();
+});
+
+test("an account that comes back with the same id (moved back, added again through another device) is in its merges again, in its old place", async () => {
+  const t = await msetup();
+  const row = await t.call("mergeChats", { chatIds: [t.A, t.B], name: "Ann" });
+  await t.call("setMergePrimary", { mergeId: row.id, chatId: t.B }); await t.call("setMergeVia", { mergeId: row.id, chatId: t.B });
+  await t.call("removeAccount", { accountId: t.ids[1] });
+  assert.deepEqual((await t.call("merges"))[0].members, [t.A]);
+  t.store.putAccount({ id: t.ids[1], provider: "fake", label: "Acc1", status: "archived" }); await t.hub.reloadFromStore({ search: false }); // what sync does when the account arrives again
+  const mg = (await t.call("merges"))[0];
+  assert.deepEqual(mg.members, [t.A, t.B]); assert.equal(mg.primary, t.B); assert.equal(mg.sendVia, t.B); assert.equal(mg.name, "Ann");
+  // a merge whose members are all on this device again: removing one dissolves it as before
+  await t.call("removeMergeMember", { mergeId: row.id, chatId: t.B }); assert.deepEqual(await t.call("merges"), []); assert.deepEqual(t.store.listMerges(), []);
   t.done();
 });
 

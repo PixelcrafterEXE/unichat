@@ -133,7 +133,8 @@ export class Hub {
   // --- device sync hook (packages/sync): set via attachSync, routes the sync* RPCs ---
   private sync?: SyncHandler;
   private purgeTimer?: ReturnType<typeof setInterval>;
-  private merges = new Map<string, ChatMerge>();   // merged chats (local-only views over several 1:1 chats), id "merge:<uuid>"
+  private merges = new Map<string, ChatMerge>();   // merged chats (local-only views over several 1:1 chats), id "merge:<uuid>", as this device sees them (mergeView)
+  private storedMerges = new Map<string, ChatMerge>(); // ... and as they are stored and synced
   private dismissedMerges = new Set<string>();
   private mergeOf = new Map<string, string>();     // member chat id -> merge id
   private categories = new Categories(() => this.store, (e, d) => this.emit(e, d), async (): Promise<CategoryWorld> => { const s = await this.snapshot(); return { spaces: s.spaces.map((x) => x.id), chats: s.chats }; }); // user categories inside a view (categories.ts)
@@ -642,7 +643,7 @@ export class Hub {
   private async startAccount(id: string, provider: string, label: string): Promise<Account> {
     const info = this.infoFor(id, provider, label, "connecting");
     const acc: Acc = { info, conn: this.makeConn(id, provider) };
-    this.accounts.set(id, acc);
+    this.accounts.set(id, acc); this.reindexMerges(); // an account that comes back (same id) brings its chats back into their merges
     try { acc.conn!.setPresenceEnabled?.(this.showPresence()); await acc.conn!.start((e) => this.onEvent(id, e)); }
     catch (e) { info.state = "disconnected"; throw e; }
     return this.refreshCaps(acc);
@@ -1245,8 +1246,21 @@ export class Hub {
   private loadMerges() {
     const all = this.store.listMerges();
     this.dismissedMerges = new Set(all.filter((m) => m.dismissed).map((m) => m.id));
-    this.merges = new Map(all.filter((m) => !m.dismissed).map((m) => [m.id, m]));
+    this.storedMerges = new Map(all.filter((m) => !m.dismissed).map((m) => [m.id, m]));
     this.reindexMerges();
+  }
+  /**
+   * A merge as this device sees it: only the member chats of accounts this device knows (running, signed out or an archive). A member whose
+   * account was removed HERE stays in the stored merge, which every paired device shares: another device may still hold the account (it was
+   * moved there, or is kept there as an archive), and the account can come back with the same id (moved back, or added again through another
+   * device). Its chat then shows in the merge again, in its old place as primary / send target. Undefined: no member is on this device.
+   */
+  private mergeView(mg: ChatMerge, known: Set<string>): ChatMerge | undefined {
+    const members = mg.members.filter((c) => known.has(c.slice(0, c.indexOf(":"))));
+    if (!members.length) return undefined;
+    const v: ChatMerge = { ...mg, members, primary: members.includes(mg.primary) ? mg.primary : members[0] };
+    if (v.sendVia && !members.includes(v.sendVia)) delete v.sendVia;
+    return v;
   }
   /**
    * Provider-declared duplicates (Chat.sameAs, e.g. Signal PNI + ACI chat of one person) become ONE merged row, using the ordinary merge
@@ -1269,13 +1283,25 @@ export class Hub {
     if (changed) this.emit("chats-changed", { mergeId: changed });
   }
   private reindexMerges() {
-    this.mergeOf = new Map();
-    for (const m of this.merges.values()) for (const c of m.members) this.mergeOf.set(c, m.id);
+    const known = new Set([...this.accounts.keys(), ...this.store.listAccounts().map((a) => a.id)]); // the store's rows: before init() started the accounts
+    this.merges = new Map(); this.mergeOf = new Map();
+    for (const raw of this.storedMerges.values()) {
+      const m = this.mergeView(raw, known); if (!m) continue;
+      this.merges.set(m.id, m); for (const c of m.members) this.mergeOf.set(c, m.id);
+    }
   }
-  private saveMerge(mg: ChatMerge) { this.merges.set(mg.id, mg); this.store.putMerge(mg); this.reindexMerges(); }
+  /** `mg` is an edit of what this device sees: the members that are not on this device (and a primary / send target among them) are kept as stored. */
+  private saveMerge(mg: ChatMerge) {
+    const prev = this.storedMerges.get(mg.id), shown = this.merges.get(mg.id)?.members ?? [];
+    const away = (prev?.members ?? []).filter((c) => !shown.includes(c));
+    const raw: ChatMerge = { ...mg, members: [...new Set([...mg.members, ...away])] };
+    if (prev && away.includes(prev.primary)) raw.primary = prev.primary;
+    if (prev?.sendVia && away.includes(prev.sendVia) && !mg.sendVia) raw.sendVia = prev.sendVia;
+    this.storedMerges.set(raw.id, raw); this.store.putMerge(raw); this.reindexMerges();
+  }
   private dropMerge(id: string, hard = false) {
-    const mg = this.merges.get(id);
-    this.merges.delete(id); this.reindexMerges();
+    const mg = this.storedMerges.get(id);
+    this.storedMerges.delete(id); this.reindexMerges();
     if (mg?.auto && !hard) { this.dismissedMerges.add(id); this.store.putMerge({ ...mg, dismissed: true }); } else this.store.deleteMerge(id);
     this.store.setChatFlags(id, {}); this.store.setAlias(id, null); this.store.setChatFolder(id, null); this.reloadAliases();
   }
@@ -1341,10 +1367,14 @@ export class Hub {
     const members = [...mergeIds.flatMap((m) => this.merges.get(m)!.members), ...plain];
     if (new Set(members).size < 2) throw new Error("Pick at least two different chats to merge.");
     const base = mergeIds.length ? this.merges.get(mergeIds[0])! : undefined;
-    const mg: ChatMerge = base ?? { id: `merge:${randomUUID()}`, members: [], primary: plain[0], createdAt: new Date().toISOString() };
+    const mg: ChatMerge = base ? { ...base } : { id: `merge:${randomUUID()}`, members: [], primary: plain[0], createdAt: new Date().toISOString() };
     mg.members = [...new Set(members)];
     if (name !== undefined && name.trim()) mg.name = name.trim();
-    for (const extra of mergeIds.slice(1)) this.dropMerge(extra);
+    for (const extra of mergeIds.slice(1)) { // its members that are not on this device go along (saveMerge keeps those of the first one)
+      const shown = this.merges.get(extra)!.members;
+      mg.members.push(...(this.storedMerges.get(extra)?.members ?? []).filter((c) => !shown.includes(c) && !mg.members.includes(c)));
+      this.dropMerge(extra);
+    }
     this.saveMerge(mg);
     this.emit("chats-changed", { mergeId: mg.id });
     const row = await this.mergedRow(mg);
@@ -1361,7 +1391,8 @@ export class Hub {
     const mg = this.merges.get(mergeId); if (!mg) throw new Error("This merged chat no longer exists.");
     if (!mg.members.includes(chatId)) throw new Error("That chat is not part of this merge.");
     const rest = mg.members.filter((c) => c !== chatId);
-    if (rest.length < 2) this.unmergeChat(mergeId); // a merge of one chat is pointless: dissolve it
+    // a merge of one chat is pointless: dissolve it. Members that are only on other devices count (dissolving would take them away there too).
+    if ((this.storedMerges.get(mergeId)?.members ?? mg.members).filter((c) => c !== chatId).length < 2) this.unmergeChat(mergeId);
     else {
       const next: ChatMerge = { ...mg, members: rest, primary: mg.primary === chatId ? rest[0] : mg.primary };
       if (next.sendVia === chatId) delete next.sendVia;
@@ -1375,18 +1406,14 @@ export class Hub {
     const mg = { ...cur, members: [...cur.members] }; f(mg); this.saveMerge(mg);
     this.emit("chats-changed", quiet ? { mergeId, quiet: true } : { mergeId }); return {};
   }
-  /** After an account is gone: its chats leave every merge. A merge keeps living (showing what remains) until no member is left. */
+  /**
+   * After an account is gone from this device: its chats leave every merge HERE. A merge keeps showing what remains and is hidden once no member
+   * is left. Nothing is written: the stored (synced) merge keeps them for the devices that still hold the account and for its return (mergeView).
+   */
   private pruneMerges(accountId: string) {
-    const prefix = accountId + ":";
-    for (const mg of [...this.merges.values()]) {
-      if (!mg.members.some((c) => c.startsWith(prefix))) continue;
-      const rest = mg.members.filter((c) => !c.startsWith(prefix));
-      if (!rest.length) { this.dropMerge(mg.id, true); continue; }
-      const next: ChatMerge = { ...mg, members: rest, primary: rest.includes(mg.primary) ? mg.primary : rest[0] };
-      if (next.sendVia && !rest.includes(next.sendVia)) delete next.sendVia;
-      this.saveMerge(next);
-      this.emit("history-updated", { chatId: mg.id, mergeId: mg.id }); // the unified timeline lost a source: UIs reload it
-    }
+    const prefix = accountId + ":", hit = [...this.merges.values()].filter((mg) => mg.members.some((c) => c.startsWith(prefix))).map((mg) => mg.id);
+    this.reindexMerges();
+    for (const id of hit) this.emit("history-updated", { chatId: id, mergeId: id }); // the unified timeline lost a source: UIs reload it
   }
 
   /** The merged rows (one per merge), with the member chats flagged `mergedInto` so UIs can hide them. */
