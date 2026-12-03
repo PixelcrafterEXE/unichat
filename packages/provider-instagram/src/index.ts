@@ -8,7 +8,7 @@ import { UNSEND_OP, type Op } from "./ops.js";
 import { contact, edges, isoMs, mapMessage, mapThread, marks, reactions, type Marks, type MediaRef, type Person } from "./map.js";
 
 export const CAPABILITIES: Capabilities = {
-  spaces: false, reactions: true, edits: false, deletes: false, replies: true, attachments: false, typing: false, readReceipts: true, receiptDetails: true, markRead: true, backfill: true, avatars: true, e2ee: false,
+  spaces: false, reactions: true, edits: false, deletes: true, replies: true, attachments: false, typing: false, readReceipts: true, receiptDetails: true, markRead: true, backfill: true, avatars: true, e2ee: false,
   voiceNotes: false, location: false, contactCards: false, polls: false, events: false, startChat: false, createGroup: false, manageMembers: false, renameChat: false, leaveChat: false, block: false, profile: {}, privacy: false, refreshChat: false, sync: false,
 };
 const SESSION_FILE = "instagram-session.json", IDS_FILE = "instagram-ids.json", STATE_FILE = "instagram-sync.json";
@@ -226,11 +226,11 @@ class InstagramConnector implements Connector {
     const out = list.map(({ mine, ...r }) => ({ ...r, ...(mine ? { mine } : {}) }));
     this.seen.set(`${chatId}|${messageId}`, JSON.stringify(out)); this.emit({ type: "message-update", data: { chatId, messageId, patch: { reactions: out } } });
   }
-  /** Unsend: gone for everyone (Instagram has no "delete for me"). UNVERIFIED request name and variables, see UNSEND_OP in ops.ts. */
+  /** Unsend: gone for everyone (Instagram has no "delete for me"). Request as mautrix-meta sends it, see UNSEND_OP in ops.ts. */
   async delete(chatId: string, messageId: string): Promise<void> {
     if (this.known.get(`${chatId}|${messageId}`)?.me === false) throw new Error("Only your own messages can be unsent on Instagram.");
-    const d = await this.need().gql<any>(UNSEND_OP, { input: { item_id: "", message_id: messageId, thread_id: chatId } }); // shaped like the reaction request: a guess
-    if (Object.values(d ?? {}).some((v: any) => v?.success === false)) throw new Error("Instagram did not unsend the message.");
+    const d = await this.need().gql<any>(UNSEND_OP, { message_id: messageId, send_data: { thread_id: chatId } });
+    if (d?.direct_unsend_message !== true) throw new Error("Instagram did not unsend the message.");
     this.dropped(chatId, messageId);
   }
   async markRead(chatId: string, upToMessageId: string): Promise<void> {

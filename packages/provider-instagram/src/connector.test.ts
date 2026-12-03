@@ -7,7 +7,7 @@ import factory from "./index.js";
 import { ANNA, BEN, FakeIG, ME } from "./fake-server.js";
 import { COOKIE, setup, waitFor } from "./helpers.js";
 import { mapMessage } from "./map.js";
-import { UNSEND_OP } from "./ops.js";
+import { OPS, UNSEND_OP } from "./ops.js";
 import { parseSession, cdnAllowed } from "./web.js";
 
 const up = async (o: Parameters<typeof setup>[1] = {}) => { const s = await setup(factory, o); await waitFor(s.connected, 5000, "connected"); return s; };
@@ -76,16 +76,13 @@ test("send text and a reply, react and take it back, mark as read; files are ref
   const n = s.fake.calls.filter((x) => x.name === "IGDirectTextSendMutation").length; await assert.rejects(s.conn.send("500", { text: "x", attachments: [{ kind: "image", mime: "image/png", data: new Uint8Array([1]) }] }), /not possible from UniChat yet/); assert.equal(s.fake.calls.filter((x) => x.name === "IGDirectTextSendMutation").length, n);
   await s.close();
 });
-test("unsend: own messages go for everyone once Instagram's request is found in its scripts; others' are refused before anything is sent", async () => {
-  const s = await up({ prep: (f) => { f.ids[UNSEND_OP] = "777"; } }); await s.conn.history("500", { limit: 10 });
+test("unsend: own messages go for everyone with the request mautrix-meta uses; others' are refused before anything is sent", async () => {
+  const s = await up(); await s.conn.history("500", { limit: 10 });
   const m = await s.conn.send("500", { text: "oops" }); await s.conn.delete("500", m.id);
-  const c = s.fake.calls.find((x) => x.name === UNSEND_OP)!; assert.equal(c.doc, "777"); assert.deepEqual([c.vars.input.thread_id, c.vars.input.message_id], ["500", m.id]); assert.equal(s.fake.scripts, 1, "looked up once");
+  const c = s.fake.calls.find((x) => x.name === UNSEND_OP)!; assert.equal(c.doc, OPS[UNSEND_OP].id); assert.deepEqual(c.vars, { message_id: m.id, send_data: { thread_id: "500" } });
   assert.ok(!s.fake.threads[0]!.msgs.some((x) => x.id === m.id)); assert.deepEqual(s.of("message-update").find((u) => u.messageId === m.id)?.patch, { deleted: true, text: "" });
-  assert.equal(JSON.parse(readFileSync(join(s.dir, "instagram-ids.json"), "utf8"))[UNSEND_OP].id, "777");
-  const n = s.fake.calls.length; await assert.rejects(s.conn.delete("500", "mid.new"), /own messages/); assert.equal(s.fake.calls.length, n); await s.close();
-});
-test("unsend: while Instagram's request is not found, nothing is sent and the reason is clear", async () => {
-  const s = await up(); await assert.rejects(s.conn.delete("500", "mid.a1"), /could not find Instagram's request/); assert.equal(s.fake.calls.filter((x) => x.name === UNSEND_OP).length, 0); assert.equal(s.fake.scripts, 1); await s.close();
+  const n = s.fake.calls.length; await assert.rejects(s.conn.delete("500", "mid.new"), /own messages/); assert.equal(s.fake.calls.length, n);
+  await assert.rejects(s.conn.delete("500", m.id), /did not unsend/, "an answer without direct_unsend_message: true is a failure"); await s.close();
 });
 test("unsent by others (or on another device): shown as deleted once the chat is loaded again; newer messages Instagram does not list yet stay", async () => {
   const s = await up(); await s.conn.history("500", { limit: 20 }); const t = s.fake.threads[0]!;
