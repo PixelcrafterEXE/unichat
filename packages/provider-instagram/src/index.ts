@@ -229,7 +229,9 @@ class InstagramConnector implements Connector {
   /** Unsend: gone for everyone (Instagram has no "delete for me"). Request as mautrix-meta sends it, see UNSEND_OP in ops.ts. */
   async delete(chatId: string, messageId: string): Promise<void> {
     if (this.known.get(`${chatId}|${messageId}`)?.me === false) throw new Error("Only your own messages can be unsent on Instagram.");
-    const d = await this.need().gql<any>(UNSEND_OP, { message_id: messageId, send_data: { thread_id: chatId } });
+    if (!this.threads.has(chatId)) await this.inbox();
+    const key = this.threads.get(chatId)?.key; if (!key) throw new Error("Instagram did not list this chat; open it once and try again.");
+    const d = await this.need().gql<any>(UNSEND_OP, { message_id: messageId, send_data: { thread_id: key } }); // the chat's thread_id (its "key"), not the thread_fbid we use as chat id: as instagram.com sends it
     if (d?.direct_unsend_message !== true) throw new Error("Instagram did not unsend the message.");
     this.dropped(chatId, messageId);
   }

@@ -79,7 +79,7 @@ test("send text and a reply, react and take it back, mark as read; files are ref
 test("unsend: own messages go for everyone with the request mautrix-meta uses; others' are refused before anything is sent", async () => {
   const s = await up(); await s.conn.history("500", { limit: 10 });
   const m = await s.conn.send("500", { text: "oops" }); await s.conn.delete("500", m.id);
-  const c = s.fake.calls.find((x) => x.name === UNSEND_OP)!; assert.equal(c.doc, OPS[UNSEND_OP].id); assert.deepEqual(c.vars, { message_id: m.id, send_data: { thread_id: "500" } });
+  const c = s.fake.calls.find((x) => x.name === UNSEND_OP)!; assert.equal(c.doc, OPS[UNSEND_OP].id); assert.deepEqual(c.vars, { message_id: m.id, send_data: { thread_id: s.fake.threads.find((t) => t.id === "500")!.key } }); assert.notEqual(c.vars.send_data.thread_id, "500", "the key, not the chat id");
   assert.ok(!s.fake.threads[0]!.msgs.some((x) => x.id === m.id)); assert.deepEqual(s.of("message-update").find((u) => u.messageId === m.id)?.patch, { deleted: true, text: "" });
   const n = s.fake.calls.length; await assert.rejects(s.conn.delete("500", "mid.new"), /own messages/); assert.equal(s.fake.calls.length, n);
   await assert.rejects(s.conn.delete("500", m.id), /did not unsend/, "an answer without direct_unsend_message: true is a failure"); await s.close();

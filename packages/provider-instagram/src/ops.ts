@@ -2,8 +2,8 @@
 // Recorded from a live session on 2026-12-02. Instagram changes the ids with releases of its web client; WebClient.discover() then reads the
 // current ones from the scripts of instagram.com itself. Nothing here is secret or personal.
 export interface Op { id: string; provided: string[] }
-/** Unsend (#131): name, id, variables `{ message_id, send_data: { thread_id } }` and answer `{ direct_unsend_message: true }` as used by
- *  mautrix-meta (pkg/instameow, 2026-12); not yet seen in our own recording. The id is refreshed from instagram.com's scripts like the others. */
+/** Unsend (#131): variables `{ message_id, send_data: { thread_id } }` (thread_id = the thread's key, not its fbid) and answer
+ *  `{ direct_unsend_message: true }`, recorded on instagram.com on 2026-12-03 (as mautrix-meta's pkg/instameow sends it). */
 export const UNSEND_OP = "IGDMessageUnsendDialogOffMsysMutation" as const;
 const pv = (...n: string[]) => n.map((x) => `__relay_internal__pv__${x}relayprovider`);
 export const OPS = {
