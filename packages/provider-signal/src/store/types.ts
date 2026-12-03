@@ -86,6 +86,8 @@ export interface StorageState {
 export interface AttachmentRef {
   cdnNumber?: number; cdnKey?: string; cdnId?: number; key: string /* b64, 64 bytes */; digest?: string /* b64 */;
   size?: number; contentType?: string; fileName?: string;
+  /** View-once media: only openViewOnce() fetches it (once), downloadAttachment() refuses; `chatId` lets an open on the phone find the message. */
+  viewOnce?: boolean; chatId?: string;
 }
 
 export interface PollRecord {

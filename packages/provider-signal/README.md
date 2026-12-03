@@ -95,8 +95,8 @@ group *receive* (messages appear in a `g.` chat, named once the group state reso
 ### Content types (receive)
 `src/service/richContent.ts` (pure, tested with codec fixtures) + `Inbound`. Every mapped type gets a short plain-text
 `Message.text` (previews/search) plus a `Card` or an `info` notice (`Message.system = {kind:"info"}`):
-- stickers -> attachment kind `sticker` (downloadable), text `Sticker <emoji>`; view-once media -> attachment listed but
-  deliberately NOT downloadable, text "[View-once media - open it in Signal on your phone]";
+- stickers -> attachment kind `sticker` (downloadable), text `Sticker <emoji>`; view-once media -> `Message.viewOnce`, empty text,
+  attachment listed; only `openViewOnce()` fetches it (once), `downloadAttachment()` refuses it (see "View-once" below);
 - link previews (`DataMessage.preview`) -> `link` card (first preview) in addition to the text; mentions -> `@name` in the text
   (U+FFFC placeholders replaced, also in edits); other formatting ranges keep the plain text;
 - story replies / story reactions (`storyContext`) -> `other` card ("Reply to a story" / "Story reaction"); the story itself is not
@@ -339,9 +339,10 @@ the server-pushed "manifest changed" notification is not handled (only `FetchLat
 ## Blocking and disappearing timers (added; fakes only, never run against Signal)
 - **Block / unblock a 1:1 contact** (`blockChat`, `Capabilities.block`): a linked device cannot write the phone's block list (the Storage Service is read-only here), so the block is **local to UniChat**: `ContactRecord.localBlocked` makes the connector drop that contact's incoming messages, refuse `send()` and show `Chat.blocked`. It is kept apart from the phone's `blocked` flag, so Storage Service / blocked-list syncs never clear it (and a block set on the phone still shows). Groups cannot be blocked from here. The contact is not told, and the phone keeps receiving their messages.
 - **Disappearing timer** (`Chat.disappearing`, `Message.expiresIn`, `Capabilities.disappearing`, `setDisappearing`): the timer last seen (messages, timer-update messages, contact sync, group state) is shown on the chat and on each message that carried one. Every message we send in a chat with a timer carries it as `expireTimer`. `setDisappearing(chatId, seconds)` (1:1 only, 0 to 4 weeks) sends an `EXPIRATION_TIMER_UPDATE` DataMessage to the peer plus a transcript to the phone. Changing the timer of a **group** needs a GroupChange (not implemented; change it on the phone). Nothing is ever deleted locally by the timer (UniChat keeps its archive; `expiresIn` is informational).
-- **View-once** media is received as a placeholder text with `Message.viewOnce = true`; the content is deliberately not downloadable.
+- **View-once** (`Capabilities.viewOnce` / `viewOnceSend`, issue #115): an incoming view-once photo / video arrives as `Message.viewOnce` with its attachment; its key is kept marked `viewOnce` (with the chat id) and `downloadAttachment()` refuses it. `openViewOnce()` downloads it once, forgets the key, sends a `VIEWED` receipt to the sender (only when read receipts are on, like the phone) and `SyncMessage.ViewOnceOpen` to my other devices. An inbound `SyncMessage.ViewOnceOpen` (opened on the phone) forgets the key and emits `message-update {viewOnceOpened}`. My own view-once messages keep no key. Sending: `OutgoingMessage.viewOnce` with exactly one photo or video and no caption sets `DataMessage.isViewOnce`. The Hub never caches the bytes (see core `viewOnceSafe`).
+  Not verified against a real account yet: that the phone shows the message as opened after our `ViewOnceOpen`, and that the sender sees "Viewed".
 - **Stickers (receive)**: the sticker image arrives as an attachment of kind `sticker` (download through the normal attachment path), text `Sticker <emoji>`. Sticker packs themselves are not fetched; sending stickers is not implemented.
-- Tests: `src/test/block-timer.test.ts` (block, timer set/receive/ride-along, view-once, sticker, voice/GIF/image/file receive kinds).
+- Tests: `src/test/block-timer.test.ts` (block, timer set/receive/ride-along, view-once, sticker, voice/GIF/image/file receive kinds), `src/test/viewonce.test.ts` (open once, receipts, phone opened it, own view-once, sending rules).
 
 ## Avatars
 

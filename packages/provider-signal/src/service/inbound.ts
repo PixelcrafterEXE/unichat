@@ -219,6 +219,7 @@ export class Inbound {
       if (sm.keys) this.applyKeys(sm.keys);
       if (sm.fetchLatest?.type === FetchLatestType.STORAGE_MANIFEST) this.hooks.onStorageManifestChanged?.();
       if (sm.read?.length) this.syncRead(sm.read);
+      if (sm.viewOnceOpen) this.syncViewOnceOpen(sm.viewOnceOpen, envelopeTimestamp);
       // sync.viewed: TODO (see README)
     }
   }
@@ -295,8 +296,8 @@ export class Inbound {
     }
     const msgId = ourMsgId(author, timestamp);
     if (dm.body || dm.attachments?.length) this.noteTimer(chatId, dm.expireTimer); // every real message carries the chat's current timer
-    const attachments = (dm.attachments ?? []).map((a, i) => this.attachment(a, `${msgId}#${i}`, !!dm.isViewOnce));
-    if (dm.sticker?.data) attachments.push({ ...this.attachment(dm.sticker.data, `${msgId}#sticker`, false), kind: "sticker" });
+    const attachments = (dm.attachments ?? []).map((a, i) => this.attachment(a, `${msgId}#${i}`, dm.isViewOnce ? { chatId, fromMe } : undefined));
+    if (dm.sticker?.data) attachments.push({ ...this.attachment(dm.sticker.data, `${msgId}#sticker`), kind: "sticker" });
     const contacts = (dm.contact ?? []).map((k): SharedContact => ({
       name: [k.name?.givenName, k.name?.familyName].filter(Boolean).join(" ") || k.name?.nickname || k.organization || "Contact",
       phones: k.number?.map((n) => n.value).filter((v): v is string => !!v),
@@ -305,7 +306,6 @@ export class Inbound {
     let text = renderMentions(dm.body ?? "", dm.bodyRanges, nameOf);
     let card: Card | undefined;
     if (dm.sticker?.data && !text) text = dm.sticker.emoji ? `Sticker ${dm.sticker.emoji}` : "Sticker";
-    if (dm.isViewOnce && !text) text = "[View-once media - open it in Signal on your phone]";
     if (story) { card = story.card; if (!text) text = story.text; }
     const extras = renderDataExtras(dm, nameOf, new Date(timestamp).toISOString());
     if (extras) { card ??= extras.card; if (!text) text = extras.text; }
@@ -470,6 +470,17 @@ export class Inbound {
     this.applyReceipt(messageId(this.ourAci, originalTimestamp), "delivered", fromAci, at);
   }
 
+  /** SyncMessage.ViewOnceOpen: I opened a view-once message on another device (the phone). It is opened here too: its media key goes, the Hub drops the rest. */
+  private syncViewOnceOpen(v: NonNullable<NonNullable<Content["syncMessage"]>["viewOnceOpen"]>, at: number): void {
+    const sender = v.senderAci || serviceIdFromBinary(v.senderAciBinary);
+    if (!sender || v.timestamp === undefined) return;
+    const id = messageId(sender, v.timestamp), keys = Object.keys(this.store.data.attachments).filter((k) => k.startsWith(id + "#"));
+    const chatId = keys.map((k) => this.store.data.attachments[k]!.chatId).find(Boolean) ?? (this.store.data.chats[sender] ? sender : undefined);
+    for (const k of keys) delete this.store.data.attachments[k];
+    if (keys.length) this.store.touch();
+    if (chatId) this.emit({ type: "message-update", data: { chatId, messageId: id, patch: { viewOnceOpened: new Date(validTime(at) ? at : Date.now()).toISOString() } } });
+  }
+
   /** SyncMessage.Read: another device of ours read these incoming messages. Clears them from the unread count of their chats. */
   private syncRead(list: NonNullable<NonNullable<Content["syncMessage"]>["read"]>): void {
     const changed = new Set<string>();
@@ -559,10 +570,10 @@ export class Inbound {
     };
   }
 
-  private attachment(a: AttachmentPointer, id: string, viewOnce: boolean): Attachment {
+  /** `viewOnce`: the key is kept only for openViewOnce() (never for my own: the sender cannot open it), downloadAttachment() refuses it. */
+  private attachment(a: AttachmentPointer, id: string, viewOnce?: { chatId: string; fromMe: boolean }): Attachment {
     const mime = a.contentType || "application/octet-stream";
-    // View-once media is deliberately not downloadable here: the sender asked for it to be seen once, on the phone.
-    if (!viewOnce && a.key?.length === 64 && (a.cdnKey || a.cdnId)) this.store.rememberAttachment(id, this.toRef(a));
+    if (a.key?.length === 64 && (a.cdnKey || a.cdnId) && !viewOnce?.fromMe) this.store.rememberAttachment(id, viewOnce ? { ...this.toRef(a), viewOnce: true, chatId: viewOnce.chatId } : this.toRef(a));
     // AttachmentPointer.Flags.GIF = 8: an animated GIF delivered as a (muted, looping) mp4 or as image/gif
     const gif = !!(a.flags && (a.flags & 8)) && (mime === "image/gif" || mime.startsWith("video/"));
     return { id, kind: kindOfAttachment(mime, a.flags), mime, name: a.fileName, size: a.size, width: a.width, height: a.height, ...(gif ? { gif: true } : {}) };
