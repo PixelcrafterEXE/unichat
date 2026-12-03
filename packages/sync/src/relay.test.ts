@@ -40,6 +40,7 @@ const holder = async (name: string, opts: any = {}, kind: "memory" | "sqlite" = 
   const { w, f } = mk();
   const n = await node(name, kind, undefined, (s) => { s.putAccount({ id: ACCT, provider: "relayfake", label: "Relay", status: "active" }); }, undefined, { factories: [f], opts });
   mkdirSync(join(n.dir, "accounts", ACCT), { recursive: true }); writeFileSync(join(n.dir, "accounts", ACCT, "session.secret"), "SECRET-SESSION-" + name);
+  await n.call("syncSetProxyShare", { accountId: ACCT, enabled: false }); // these tests are about the answer per device: sharing is on by default (#126)
   return { n, w };
 };
 const mirror = async (name: string) => { const { w, f } = mk(); return { n: await node(name, "memory", undefined, undefined, undefined, { factories: [f] }), w }; };
@@ -55,7 +56,7 @@ async function allow(A: Node, B: Node, yes = true) {
 }
 const stop = async (...n: Node[]) => { for (const x of n) await x.stop(); };
 
-test("default is OFF: nothing is used until the holder allows; the question appears once on the holder, naming the device and account", async () => {
+test("turned off on the holder: nothing is used until the holder allows; the question appears once on the holder, naming the device and account", async () => {
   const { n: A, w } = await holder("Laptop"); const { n: B } = await mirror("Phone");
   await pairUp(A, B); await hasMirror(B);
   await until(async () => (await acct(B))?.via?.kind === "ask", "B shows the account as a history copy");
@@ -142,7 +143,7 @@ test("pins on a network without a pin list (Signal, WhatsApp) through the holder
   const A = await node("Laptop", "memory", undefined, (s) => { s.putAccount({ id: ACCT, provider: "relayfake", label: "Relay", status: "active" }); }, undefined, { factories: [f] });
   mkdirSync(join(A.dir, "accounts", ACCT), { recursive: true }); writeFileSync(join(A.dir, "accounts", ACCT, "session.secret"), "SECRET");
   const { n: B } = await mirror("Phone");
-  await pairUp(A, B); await hasMirror(B); await allow(A, B, true);
+  await pairUp(A, B); await hasMirror(B); // sharing is on by default (#126): B uses A without asking
   await until(async () => (await acct(B))?.state === "connected" && (await acct(B))?.via?.kind === "relay", "B online via the holder", 15_000);
   await B.call("history", { chatId: CHAT, limit: 20 });
   await B.call("pin", { chatId: CHAT, messageId: "h1", pinned: true, durationSec: 86400 });

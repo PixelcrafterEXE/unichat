@@ -2,7 +2,7 @@
 // accounts that can, the user often wants the login on ONE device only. Instead of moving the session, device B USES the account through device A,
 // which keeps the one real connection:
 //   A (holder)  answers an allow-listed RPC surface (provider-remote PROXY_OPS) for an account only when A's user allowed it for that device:
-//               either the per-account switch ("Let my other devices send as this account", `shared`) or a remembered per-device answer
+//               either the per-account switch ("Let my other devices send as this account": ON unless turned off, `unshared`, issue #126) or a remembered per-device answer
 //               (`decisions`, set by the one-time prompt "<device> wants to send as <account> through this device. Allow?").
 //               Only paired, non-revoked devices get there (the session itself proves that). A forwards the account's events (never login
 //               prompts) to devices that subscribed. Counters, a short log of writes and a rate limit are kept per device and account.
@@ -58,14 +58,15 @@ const native = (acct: string, id: any) => (typeof id === "string" && id.startsWi
 
 export class Proxies {
   // ---- A side
-  private shared: Set<string>; private subs = new Map<string, Set<string>>(); audit: Record<string, Record<string, Audit>> = {}; private busy = new Map<string, number>(); private off?: () => void;
+  private unshared: Set<string>; private subs = new Map<string, Set<string>>(); audit: Record<string, Record<string, Audit>> = {}; private busy = new Map<string, number>(); private off?: () => void;
   private idem = new Map<string, Map<string, Idem>>(); private sentRefs: Record<string, Record<string, SentRef>>;
   private decisions: Record<string, Record<string, boolean>>; private asks = new Map<string, { peer: string; acct: string; since: number }>(); private active: Record<string, number> = {}; private writes = new Map<string, number[]>(); private offersT?: ReturnType<typeof setTimeout>;
   // ---- B side
   private using: Record<string, { home: string; auto?: boolean }>; private offers: Record<string, Offer[]>; private optOut: Set<string>; private recChain: Promise<void> = Promise.resolve(); private lastVia = new Map<string, string>();
   private evl = new Map<string, Set<(e: CoreEvent) => void>>(); private presence = new Map<string, Set<(on: boolean) => void>>(); private links = new Map<string, RemoteConnector>();
   constructor(private d: ProxyDeps) {
-    this.shared = new Set(d.ledger.kvGet<string[]>("proxyShare") ?? []); this.using = d.ledger.kvGet("proxies") ?? {}; this.audit = d.ledger.kvGet("proxyAudit") ?? {};
+    // "proxyUnshare" replaces "proxyShare" (off unless turned on): paired devices may use an account unless it is turned off here
+    this.unshared = new Set(d.ledger.kvGet<string[]>("proxyUnshare") ?? []); this.using = d.ledger.kvGet("proxies") ?? {}; this.audit = d.ledger.kvGet("proxyAudit") ?? {};
     this.sentRefs = d.ledger.kvGet("relaySent") ?? {};
     this.decisions = d.ledger.kvGet("relayDecisions") ?? {}; this.offers = d.ledger.kvGet("relayOffers") ?? {}; this.optOut = new Set(d.ledger.kvGet<string[]>("relayOptOut") ?? []);
   }
@@ -75,21 +76,21 @@ export class Proxies {
   persistAudit() { this.d.ledger.kvSet("proxyAudit", this.audit); }
 
   // ================================================================ home side
-  isShared(acct: string) { return this.shared.has(acct); }
+  isShared(acct: string) { return !this.unshared.has(acct); }
   setShare(acct: string, on: boolean) {
     const info = this.d.host.accountInfo(acct); if (!info) throw new Error("Unknown account.");
     if (on) {
       if (!this.liveHere(acct)) throw new Error(`${info.label} is not signed in on this device. Only an account that is connected here can be used by your other devices through it.`);
-      this.shared.add(acct);
-    } else this.shared.delete(acct);
-    this.d.ledger.kvSet("proxyShare", [...this.shared]); this.broadcastOffers(); this.d.changed();
+      this.unshared.delete(acct);
+    } else this.unshared.add(acct);
+    this.d.ledger.kvSet("proxyUnshare", [...this.unshared]); this.broadcastOffers(); this.d.changed();
   }
   /** this device holds the login of `acct` itself (a relayed account is never offered on) */
   private liveHere(acct: string) { return !!this.d.host.connector(acct) && !this.using[acct] && this.d.accounts().includes(acct) && !this.d.blocked?.(acct); }
   /** May `peer` use `acct` through this device? A remembered answer for that device wins over the per-account switch. */
   canServe(peer: string, acct: string) {
     if (!this.liveHere(acct)) return false;
-    const d = this.decisions[peer]?.[acct]; return d === true || (d === undefined && this.shared.has(acct));
+    const d = this.decisions[peer]?.[acct]; return d === true || (d === undefined && !this.unshared.has(acct));
   }
   offerList(peer?: string): Offer[] {
     return this.d.accounts().filter((id) => this.liveHere(id)).flatMap((id) => { const i = this.d.host.accountInfo(id); return i ? [{ id, provider: i.provider, label: i.label, allowed: !!peer && this.canServe(peer, id), ...(peer && this.decisions[peer]?.[id] === false ? { denied: true } : {}), activeAt: this.active[id] ?? 0 }] : []; });
@@ -423,6 +424,6 @@ export class Proxies {
   }
   onEvent(acct: string, e: CoreEvent) { if (!this.using[acct]) return; for (const l of this.evl.get(acct) ?? []) l(e); }
   /** An account was removed here: forget the proxy. */
-  accountGone(acct: string) { if (this.using[acct]) { delete this.using[acct]; this.d.ledger.kvSet("proxies", this.using); } if (this.shared.delete(acct)) this.d.ledger.kvSet("proxyShare", [...this.shared]); }
+  accountGone(acct: string) { if (this.using[acct]) { delete this.using[acct]; this.d.ledger.kvSet("proxies", this.using); } if (this.unshared.delete(acct)) this.d.ledger.kvSet("proxyUnshare", [...this.unshared]); } // added again later: back to the default
   static readonly OPS = PROXY_OPS;
 }

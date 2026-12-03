@@ -360,7 +360,7 @@ export class SyncService {
     const accounts = this.store.listAccounts().map((a) => {
       const isProxy = this.proxies.isProxy(a.id), live = !!this.host.connector(a.id) && !isProxy, home = this.proxies.homeOf(a.id);
       return { id: a.id, provider: a.provider, label: a.label, mode: this.modeOf(a.id), canShareCredentials: live && CREDENTIAL_PROVIDERS.has(a.provider) && !this.sharedFrom(a.id), sharedFrom: this.sharedFrom(a.id)?.name, credentialsError: this.credsErr[a.id],
-        canShareProxy: live && !this.sharedFrom(a.id), canMove: live, moveWhy: live ? undefined : isProxy ? `Used through ${g?.devices[home!]?.name ?? "another device"}` : a.status === "archived" ? "Signed out here (history only)" : "Not signed in here", proxyShared: this.proxies.isShared(a.id), via: this.proxies.viaOf(a.id), proxyVia: isProxy ? { deviceId: home, deviceName: g?.devices[home!]?.name, online: !!home && this.sessions.has(home), auto: this.proxies.usingList().find((u) => u.accountId === a.id)?.auto, note: this.proxies.note(a.id) } : undefined };
+        canShareProxy: live && !this.sharedFrom(a.id), canMove: live, moveWhy: live ? undefined : isProxy ? `Used through ${g?.devices[home!]?.name ?? "another device"}` : a.status === "archived" ? "Signed out here (history only)" : "Not signed in here", proxyShared: live && !this.sharedFrom(a.id) && this.proxies.isShared(a.id), via: this.proxies.viaOf(a.id), proxyVia: isProxy ? { deviceId: home, deviceName: g?.devices[home!]?.name, online: !!home && this.sessions.has(home), auto: this.proxies.usingList().find((u) => u.accountId === a.id)?.auto, note: this.proxies.note(a.id) } : undefined };
     });
     const devices = Object.values(g?.devices ?? {}).map((d) => {
       const s = this.sessions.get(d.id), pr = this.progress.get(d.id);
@@ -410,7 +410,7 @@ export class SyncService {
     const a = this.store.listAccounts().find((x) => x.id === acct); if (!a) throw new Error("Unknown account.");
     if (mode === "credentials" && !this.host.connector(acct)) throw new Error("This device does not hold the login of this account (it only has a copy of its history), so it cannot share it. Change it on the device where the account is signed in.");
     if (mode === "credentials" && !CREDENTIAL_PROVIDERS.has(a.provider)) throw new Error(`${a.provider} sessions cannot be copied to other devices: link the account on each device separately, or let the other devices use it through the device where it is linked ("proxy").`);
-    if (mode === "none" && (this.proxies.isShared(acct) || this.proxies.isProxy(acct))) throw new Error("This account is used through a proxy. Stop sharing / using it as a proxy first, or keep syncing its history.");
+    if (mode === "none" && this.proxies.isProxy(acct)) throw new Error("This account is used through another device. Stop using it that way first, or keep syncing its history."); // not synced: not offered to other devices either (accounts())
     this.modes[acct] = mode; this.ledger.kvSet("modes", this.modes); this.proxies.offersChanged();
     if (mode === "credentials") this.refreshCreds();
     this.wakeSoon(); this.changedDevices(); return {};
