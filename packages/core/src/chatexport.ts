@@ -2,7 +2,7 @@
 import type { Message } from "./model.js";
 import { isMergeId } from "./model.js";
 import type { BackupHost } from "./backup.js";
-import { cardsOf } from "./model.js";
+import { cardsOf, viewOnceForUi, viewOnceLabel } from "./model.js";
 
 export interface ChatExportOptions { chatId: string; format: "html" | "json"; from?: string; to?: string; title?: string }
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
@@ -24,7 +24,7 @@ export async function exportChatDocument(h: BackupHost, o: ChatExportOptions) {
       if (page.length < 1000) break;
     }
   }
-  const list = msgs.filter((m) => (!from || m.time >= from) && (!to || m.time < to)).sort((a, b) => a.time.localeCompare(b.time) || a.id.localeCompare(b.id));
+  const list = msgs.filter((m) => (!from || m.time >= from) && (!to || m.time < to)).map(viewOnceForUi).sort((a, b) => a.time.localeCompare(b.time) || a.id.localeCompare(b.id));
   let name = o.title ?? "";
   if (!name) { const al = h.store.listAliases()[o.chatId]; name = al ?? (h.store.listMerges().find((m) => m.id === o.chatId)?.name) ?? ""; }
   if (!name) for (const a of h.store.listAccounts()) { const c = h.store.getChatCache(a.id)?.chats.find((x) => x.id === o.chatId); if (c) name = c.name; }
@@ -45,6 +45,7 @@ export async function exportChatDocument(h: BackupHost, o: ChatExportOptions) {
   const rows = list.map((m) => {
     const parts: string[] = [];
     if (m.deleted) parts.push("<i>This message was deleted</i>");
+    else if (m.viewOnce) parts.push(`<p class="att">[${esc(viewOnceLabel(m.viewOnceKind))}${m.viewOnceOpened ? ", opened" : ""}]</p>`); // never its media or caption
     else {
       if (m.text) parts.push(`<p>${esc(m.text).replace(/\n/g, "<br>")}</p>`);
       for (const a of m.attachments ?? []) {

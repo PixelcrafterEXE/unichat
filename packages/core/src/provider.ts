@@ -101,6 +101,10 @@ export interface Capabilities {
   sync?: boolean;
   /** The connector emits `presence` events (online / last seen) for 1:1 contacts. Absent = false. */
   presence?: boolean;
+  /** View-once media can be opened here once (Connector.openViewOnce); the network is told it was opened, and an open on the phone arrives as message-update {viewOnceOpened}. */
+  viewOnce?: boolean;
+  /** View-once media can be sent (OutgoingMessage.viewOnce with one photo or video). */
+  viewOnceSend?: boolean;
   /** Interactive identity verification (Matrix emoji / SAS): the connector emits `verification` events and implements verificationStart / verificationAction / verificationStatus (setup + recovery are optional). */
   verification?: boolean;
 }
@@ -205,7 +209,7 @@ export type CoreEvent =
   | { type: "error"; data: { id?: string; code: string; message: string; fatal?: boolean } };
 
 export interface PersonAlias { name: string; kind?: "profile" | "username" | "nickname" | "seen"; space?: string }
-export interface MessagePatch { pinned?: boolean; pinnedAt?: string; pinnedBy?: string; pinnedUntil?: string; sender?: string; text?: string; editedAt?: string; deleted?: boolean; reactions?: Reaction[]; receipts?: MessageReceipt[]; attachments?: Attachment[]; location?: Location; poll?: Poll; card?: Card; cards?: Card[]; thread?: { id: string; name?: string; count?: number } }
+export interface MessagePatch { /** a view-once message was opened (here, on the phone, on another device; ISO): the Hub drops its media and caption */ viewOnceOpened?: string; pinned?: boolean; pinnedAt?: string; pinnedBy?: string; pinnedUntil?: string; sender?: string; text?: string; editedAt?: string; deleted?: boolean; reactions?: Reaction[]; receipts?: MessageReceipt[]; attachments?: Attachment[]; location?: Location; poll?: Poll; card?: Card; cards?: Card[]; thread?: { id: string; name?: string; count?: number } }
 
 // ---------- requests ----------
 export interface OutgoingMessage {
@@ -224,6 +228,8 @@ export interface OutgoingMessage {
   poll?: { question: string; options: string[]; multiple?: boolean };
   /** Mark as forwarded where the network supports it. */
   forwarded?: boolean;
+  /** Send the one photo / video as view-once media (Capabilities.viewOnceSend). */
+  viewOnce?: boolean;
   /** Structured mentions chosen in the composer (Capabilities.mentions). `start`/`length` are UTF-16 offsets into `text` (the `@Name` span); `id` is a Contact.id from members(). Providers that don't support them ignore the field and send the plain text. */
   mentions?: OutgoingMention[];
 }
@@ -282,6 +288,13 @@ export interface Connector {
   /** Fetch bytes of an attachment seen in a Message. */
   /** `urgent`: the user tapped this one and is waiting for it -- a provider that queues downloads puts it first. */
   downloadAttachment(chatId: string, messageId: string, attachmentId: string, opts?: { urgent?: boolean }): Promise<{ data: Uint8Array; mime: string; name?: string }>;
+  /**
+   * View-once media (Capabilities.viewOnce): fetch the bytes for the one-time viewer, then tell the network it was opened (the "viewed"
+   * receipt to the sender where the user's privacy settings send receipts, the opened state to my own devices) and forget the media keys.
+   * downloadAttachment() must refuse view-once media, so it is never fetched any other way. The Hub never caches the bytes and marks the
+   * message opened itself.
+   */
+  openViewOnce?(chatId: string, messageId: string, attachmentId: string): Promise<{ data: Uint8Array; mime: string; name?: string }>;
 
   // ----- write -----
   /** Send; resolve with the message as it will appear (id, time, status "sent"). For a chat returned by startChat with `provisional: true` the

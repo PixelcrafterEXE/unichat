@@ -1,6 +1,6 @@
 // Persistence contract. The core only knows this interface; implementations
 // (SQLite today) live in their own package so hosts can swap them.
-import { cardsOf, type Chat, type ChatMerge, type Folder, type Message, type MessageReceipt, type Space } from "./model.js";
+import { cardsOf, viewOnceSafe, type Chat, type ChatMerge, type Folder, type Message, type MessageReceipt, type Space } from "./model.js";
 import type { MeshGroup } from "./mesh.js";
 
 export interface ChatFlags { pinned?: boolean; muted?: boolean; archived?: boolean; unreadMark?: boolean; /** starred (prioritized): its notifications go to a channel of their own (Android), or are the only ones shown (desktop setting) */ starred?: boolean; /** ISO time: everything incoming up to here was read on some device (persists a read state the provider cannot store; syncs) */ readUpTo?: string }
@@ -154,6 +154,7 @@ export function avatarKeyMatches(key: string, o: { accountId?: string; id?: stri
 export function messageSearchText(m: Message): string { return messageSearchRaw(m).toLowerCase(); }
 /** The same text with its original case (for snippets and highlights). */
 export function messageSearchRaw(m: Message): string {
+  if (m.viewOnce) return ""; // view-once media (and its caption) is never searchable
   return [
     m.text, ...(m.attachments ?? []).map((a) => a.name ?? ""),
     m.poll ? [m.poll.question, ...m.poll.options.map((o) => o.text)].join(" ") : "",
@@ -182,7 +183,8 @@ export function mergeReceipts(old: MessageReceipt[] | undefined, inc: MessageRec
 export function applyPatch(old: Message, patch: Partial<Message>): Message {
   const next = { ...old, ...patch };
   const r = mergeReceipts(old.receipts, patch.receipts); if (r) next.receipts = r;
-  return next;
+  if (old.viewOnce) { next.viewOnce = true; if (old.viewOnceOpened && !next.viewOnceOpened) next.viewOnceOpened = old.viewOnceOpened; } // opened stays opened
+  return viewOnceSafe(next);
 }
 
 const RANK: Record<string, number> = { failed: 0, sending: 1, sent: 2, delivered: 3, read: 4 };
@@ -199,8 +201,12 @@ export function mergeMessage(old: Message | undefined, inc: Message): Message {
   if (!m.deleted && !inc.reactions && old.reactions) m.reactions = old.reactions;
   const rc = mergeReceipts(old.receipts, inc.receipts); if (rc) m.receipts = rc;
   if (old.status && inc.status && (RANK[old.status] ?? 0) > (RANK[inc.status] ?? 0)) m.status = old.status;
-  return m;
+  // view-once: a re-delivered copy never brings back media or a caption that were dropped when it was opened
+  if (old.viewOnce || inc.viewOnce) { m.viewOnce = true; const at = earlierIso(old.viewOnceOpened, inc.viewOnceOpened); if (at) m.viewOnceOpened = at; if (old.viewOnceKind && !m.viewOnceKind) m.viewOnceKind = old.viewOnceKind; }
+  return viewOnceSafe(m);
 }
+/** The earlier of two ISO times (either may be absent). */
+export const earlierIso = (a?: string, b?: string) => (a && b ? (Date.parse(b) < Date.parse(a) ? b : a) : a ?? b);
 
 /** In-memory store for tests / ephemeral runs. */
 export class MemoryStore implements Store {

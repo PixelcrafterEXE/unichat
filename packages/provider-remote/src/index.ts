@@ -78,7 +78,7 @@ export class RemoteConnector implements Connector {
   }
   private async refreshInfo() {
     try {
-      const i = (await this.link.call("info", {})) as RemoteInfo; if (i.capabilities) this.caps = i.capabilities;
+      const i = (await this.link.call("info", {})) as RemoteInfo; if (i.capabilities) this.caps = { ...i.capabilities, viewOnce: false, viewOnceSend: false }; // view-once media is opened / sent only on the device that holds the login: it never travels between devices
       this.emit({ type: "account", data: { id: this.accountId, state: i.state === "connected" ? "connected" : "disconnected", ...(i.state === "connected" ? {} : { detail: "not connected on the home device" }) } });
       this.emit({ type: "chats-changed", data: {} }); this.emit({ type: "spaces-changed", data: {} });
     } catch (e) { this.emit({ type: "account", data: { id: this.accountId, state: "disconnected", detail: (e as Error).message } }); }

@@ -55,6 +55,7 @@ const accountOfChat = (chatId: string) => (chatId.startsWith("mesh:") || chatId.
 const safeDir = (id: string) => id.replace(/[^\w.-]/g, "_");
 const mediaKey = (chatId: string, messageId: string, attId: string) => `${chatId}|${messageId}|${attId}`;
 export function attachmentIds(m: Message): string[] {
+  if (m.viewOnce) return []; // never cached, never archived
   const ids = (m.attachments ?? []).map((a: Attachment) => a.id);
   for (const c of cardsOf(m)) if (c.image?.attachmentId) ids.push(c.image.attachmentId);
   return ids;

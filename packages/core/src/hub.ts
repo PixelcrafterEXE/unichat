@@ -4,7 +4,7 @@ import { looksLikeNotice } from "./notices.js";
 import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 import { dirname, isAbsolute, join } from "node:path";
-import { isFolderId, isMergeId, PERSONAL, type Account, type AccountVia, type Chat, type ChatMerge, type Folder, type Message, type Space } from "./model.js";
+import { isFolderId, isMergeId, PERSONAL, viewOnceForUi, viewOnceKindOf, viewOnceLabel, viewOnceOpenable, viewOnceSafe, type Account, type AccountVia, type Chat, type ChatMerge, type Folder, type Message, type Space } from "./model.js";
 import { applyFolders } from "./folders.js";
 import type { Capabilities, Connector, CoreEvent, OutgoingMention, OutgoingMessage, Profile, ProfilePatch, ProviderFactory } from "./provider.js";
 import { MeshRelay } from "./mesh.js";
@@ -69,7 +69,7 @@ const fmtDate = (iso: string) => new Date(iso).toLocaleString("en-GB", { dateSty
 function outgoingOf(p: any): OutgoingMessage {
   return {
     text: p.text ?? "", replyToMessageId: p.replyToMessageId, ...(typeof p.replyToChatId === "string" && p.replyToChatId ? { replyToChatId: p.replyToChatId } : {}), location: p.location, contacts: p.contacts, poll: p.poll, event: p.event,
-    mentions: sanitizeMentions(p.text ?? "", p.mentions), clientId: typeof p.clientId === "string" && /^[A-Za-z0-9_-]{8,64}$/.test(p.clientId) ? p.clientId : undefined,
+    mentions: sanitizeMentions(p.text ?? "", p.mentions), ...(p.viewOnce === true ? { viewOnce: true } : {}), clientId: typeof p.clientId === "string" && /^[A-Za-z0-9_-]{8,64}$/.test(p.clientId) ? p.clientId : undefined,
     attachments: p.attachments?.map((a: any) => ({ kind: a.kind, mime: a.mime, name: a.name, durationMs: a.durationMs, waveform: a.waveform, ...outgoingHints(a), data: new Uint8Array(Buffer.isBuffer(a.data) ? a.data : Buffer.from(a.dataBase64, "base64")) })),
   };
 }
@@ -538,7 +538,7 @@ export class Hub {
         }
         const out = outgoingOf(pp);
         try { return await this.sendTo(target, out); }
-        catch (e: any) { if (e?.code === "unreachable" && this.resolve(target)[0].info.via) return this.queueSend(target, p, out); throw e; } // only while another device still sends for it
+        catch (e: any) { if (e?.code === "unreachable" && !out.viewOnce && this.resolve(target)[0].info.via) return this.queueSend(target, p, out); throw e; } // only while another device still sends for it; view-once media is never queued (the queue keeps the bytes)
       }
       case "privateReply": { // p: { chatId, messageId } of a group message -> the direct chat with its sender (opened or created), where the reply goes
         const m = this.store.getMessage(String(p.chatId), String(p.messageId));
@@ -555,7 +555,9 @@ export class Hub {
       case "members": {
         if (isMergeId(p.chatId)) { const mg = this.merges.get(p.chatId); const all = await Promise.all((mg?.members ?? []).map((cid) => this.call("members", { chatId: cid }).then((l) => (l as any[]).map((c) => ({ ...c, chatId: cid })), () => []))); return all.flat(); }
         const [a, native] = this.resolve(p.chatId); const list = a.conn && !this.offlineKind(a) ? await a.conn.members(native) : []; return list.map((c) => { const n = this.aliasCache.get(`${a.info.id}:${c.id}`), pr = this.presence.get(`${a.info.id}:${c.id}`); const o = pr && c.online === undefined ? { ...c, online: pr.online, ...(pr.lastSeen ? { lastSeen: pr.lastSeen } : {}) } : c; return n ? { ...o, name: n } : o; }); }
+      case "openViewOnce": return this.openViewOnce(String(p.chatId), String(p.messageId));
       case "attachment": {
+        if (this.store.getMessage(String(p.chatId), String(p.messageId))?.viewOnce) throw new Error("View-once media opens only in its own viewer, once.");
         const [a, native] = this.resolve(p.chatId);
         const k = `${p.chatId}|${p.messageId}|${p.attachmentId}`;
         let r = this.media.get(a.info.id, k);
@@ -654,7 +656,7 @@ export class Hub {
     if (e.type === "error") this.diag.log("connector-error", { account: accountId, code: e.data.code, error: e.data.message, fatal: e.data.fatal });
     switch (e.type) {
       case "message": {
-        const m: Message = this.named(accountId, { ...e.data, chatId: g(e.data.chatId), accountId });
+        const m: Message = viewOnceSafe(this.named(accountId, { ...e.data, chatId: g(e.data.chatId), accountId }));
         const key = `${m.chatId}|${m.id}`; // history-sync replays may re-deliver messages
         if (this.seenMsgs.has(key)) return;
         this.seenMsgs.add(key);
@@ -673,13 +675,14 @@ export class Hub {
       case "message-update": {
         const chatId = g(e.data.chatId), patch = e.data.patch as Partial<Message>;
         if (patch.deleted) { patch.reactions = []; } // a deleted message loses its reactions (WhatsApp does the same)
+        if (patch.viewOnceOpened) this.dropViewOnceMedia(chatId, e.data.messageId);
         const stored: Record<string, unknown> = Object.fromEntries(Object.entries(patch).filter(([, v]) => v !== undefined));
         if (patch.pinned === false || patch.deleted) { stored.pinned = false; for (const k of ["pinnedAt", "pinnedBy", "pinnedUntil"]) stored[k] = undefined; } // an unpin / a deleted message carries no pin details
         if (patch.deleted) { for (const k of DELETED_STRIPS) stored[k] = undefined; } // ...and everything rich it carried (the patch can't clear a card, so clear it here)
         try { this.store.patchMessage(chatId, e.data.messageId, stored as Partial<Message>); } catch { /* archive is best effort here */ }
         // receipts merge per recipient: the UI gets the merged list, never a partial one
         const merged = patch.receipts ? this.store.getMessage(chatId, e.data.messageId)?.receipts : undefined;
-        return this.emitC(e.type, { ...e.data, chatId, ...(patch.deleted ? { patch: { ...e.data.patch, attachments: [], cards: [] } } : merged ? { patch: { ...e.data.patch, receipts: merged } } : {}) });
+        return this.emitC(e.type, { ...e.data, chatId, ...(patch.deleted ? { patch: { ...e.data.patch, attachments: [], cards: [] } } : patch.viewOnceOpened ? { patch: { ...e.data.patch, attachments: [], text: "" } } : merged ? { patch: { ...e.data.patch, receipts: merged } } : {}) });
       }
       case "receipt": {
         const chatId = g(e.data.chatId), old = this.store.getMessage(chatId, e.data.messageId);
@@ -768,7 +771,7 @@ export class Hub {
       let l = this.store.listMessages(chatId, { limit: 8 }).reverse(); newest = l[0]?.time;
       if (l.length === 8 && !l.some((x) => !x.system && !x.deleted)) l = this.store.listMessages(chatId, { limit: 60 }).reverse(); // a run of notices: look a bit further back for the last real message
       const m = l.find((x) => !x.system && !x.deleted);
-      if (m) { time = m.time; preview = (m.text || "").replace(/\s+/g, " ").trim().slice(0, 120) || (m.attachments?.[0] ? ({ image: "📷 Photo", video: "🎬 Video", voice: "🎤 Voice message", audio: "🎵 Audio", sticker: "Sticker", gif: "GIF", file: "📎 File" } as Record<string, string>)[m.attachments[0].kind] ?? "📎 Attachment" : m.poll ? "📊 Poll" : m.location ? "📍 Location" : ""); }
+      if (m) { time = m.time; preview = m.viewOnce ? viewOnceLabel(m.viewOnceKind) : (m.text || "").replace(/\s+/g, " ").trim().slice(0, 120) || (m.attachments?.[0] ? ({ image: "📷 Photo", video: "🎬 Video", voice: "🎤 Voice message", audio: "🎵 Audio", sticker: "Sticker", gif: "GIF", file: "📎 File" } as Record<string, string>)[m.attachments[0].kind] ?? "📎 Attachment" : m.poll ? "📊 Poll" : m.location ? "📍 Location" : ""); }
     } catch { /* archive unreadable: no activity info */ }
     const e = { at: Date.now(), time, preview, newest }; this.activity.set(chatId, e); return e;
   }
@@ -797,7 +800,8 @@ export class Hub {
     try { for (const m of this.store.listMessages(chatId, { limit: 600 })) { const n = (m.sender ?? "").trim(); if (m.senderId && n && !Hub.idLike(n) && !m.fromMe) names.set(m.senderId, n); } } catch { /* archive unreadable */ }
     this.senderNameMaps.set(chatId, { at: Date.now(), names }); return names;
   }
-  private nameSenders(list: Message[]): Message[] {
+  private nameSenders(list0: Message[]): Message[] {
+    const list = list0.some((m) => m.viewOnce) ? list0.map(viewOnceForUi) : list0; // every message list the UI gets passes here
     const badReply = (m: Message) => !!m.replyTo?.sender && Hub.idLike(m.replyTo.sender);
     if (!list.some((m) => (!m.fromMe && m.sender && m.senderId && Hub.idLike(m.sender)) || badReply(m))) return list;
     const maps = new Map<string, Map<string, string>>();
@@ -1068,6 +1072,10 @@ export class Hub {
   }
   private async sendTo(globalId: string, out: OutgoingMessage) {
     const [a, native] = this.resolve(globalId);
+    if (out.viewOnce) { // one photo or video, on a network that sends view-once (never through another device: it is not offered there)
+      if (!this.need(a).capabilities?.viewOnceSend) throw new Error(`${a.info.provider} cannot send view-once media from here.`);
+      if (out.attachments?.length !== 1 || !(out.attachments[0]!.kind === "image" || out.attachments[0]!.kind === "video")) throw new Error("View once works with one photo or video.");
+    }
     const m = await this.need(a).send(native, out);
     // A provisional chat (startChat before the first message) is resolved by the first send: the connector answers with the real chat id.
     const realId = m.chatId && m.chatId !== native ? `${a.info.id}:${m.chatId}` : globalId;
@@ -1076,7 +1084,7 @@ export class Hub {
       this.emit("chat-resolved", { from: globalId, to: realId, accountId: a.info.id });
       this.emit("chats-changed", { accountId: a.info.id, chatId: realId });
     }
-    const full = { ...m, chatId: realId, accountId: a.info.id };
+    const full = viewOnceForUi({ ...m, chatId: realId, accountId: a.info.id, ...(out.viewOnce ? { viewOnce: true, viewOnceKind: viewOnceKindOf(m.attachments) ?? viewOnceKindOf(out.attachments?.map((x, i) => ({ id: String(i), kind: x.kind, mime: x.mime }))) } : {}) });
     try { this.store.putMessages([full]); } catch { /* archive best effort */ }
     this.emitC("message", full); // every connected UI sees it (other windows, scheduled sends, mesh relays), not only the one that asked
     return full;
@@ -1246,8 +1254,37 @@ export class Hub {
     await conn.leaveSpace(native);
     this.emit("spaces-changed", { accountId: a.info.id }); this.emit("chats-changed", { accountId: a.info.id });
   }
+  /**
+   * Open a view-once message (issue #115): the connector fetches the media and tells the network, then the message is marked opened
+   * BEFORE the bytes go to the viewer, so a crash or a second click can never show it twice. The bytes are never cached here.
+   * Only the device that holds the account's login can do this (a relayed account has no openViewOnce): the media never travels.
+   */
+  private async openViewOnce(chatId: string, messageId: string) {
+    const m = this.store.getMessage(chatId, messageId);
+    if (!m?.viewOnce) throw new Error("This is not a view-once message.");
+    if (m.viewOnceOpened) throw new Error("This view-once message was already opened.");
+    if (!viewOnceOpenable(m)) throw new Error(m.fromMe ? "You sent this view-once message: it cannot be opened by you." : "This view-once message can only be opened on your phone.");
+    const [a, native] = this.resolve(chatId);
+    const conn = a.conn && !this.offlineKind(a) ? a.conn : undefined;
+    if (!conn?.openViewOnce || !conn.capabilities?.viewOnce) throw new Error(a.info.via ? `View-once media opens only on ${a.info.via.device}, the device signed in to this account, or on your phone.` : "This view-once message can only be opened on your phone.");
+    if (this.viewOnceBusy.has(`${chatId}|${messageId}`)) throw new Error("This view-once message is already being opened.");
+    this.viewOnceBusy.add(`${chatId}|${messageId}`);
+    try {
+      const att = m.attachments![0]!;
+      const r = await withTimeout(conn.openViewOnce(native, messageId, att.id), 120_000, "The messenger");
+      this.onEvent(a.info.id, { type: "message-update", data: { chatId: native, messageId, patch: { viewOnceOpened: new Date().toISOString() } } });
+      return { dataBase64: Buffer.from(r.data).toString("base64"), mime: r.mime, kind: m.viewOnceKind ?? viewOnceKindOf(m.attachments), ...(m.viewOnceCaption ? { caption: m.viewOnceCaption } : {}) };
+    } finally { this.viewOnceBusy.delete(`${chatId}|${messageId}`); }
+  }
+  private viewOnceBusy = new Set<string>();
+  /** An opened view-once message: whatever of its media might sit in the cache goes (it never should; this is the safety net). */
+  private dropViewOnceMedia(chatId: string, messageId: string) {
+    const old = this.store.getMessage(chatId, messageId), acct = old?.accountId ?? chatId.split(":")[0]!;
+    for (const att of old?.attachments ?? []) { try { this.media.remove(acct, `${chatId}|${messageId}|${att.id}`); } catch { /* not there */ } }
+  }
   /** Re-send a message into another chat, re-uploading attachments (from the media cache or the source connector). */
   private async forward(m: Message, toChatId: string) {
+    if (m.viewOnce || this.store.getMessage(m.chatId, m.id)?.viewOnce) throw new Error("View-once media cannot be forwarded.");
     const [src, native] = this.resolve(m.chatId);
     const attachments = await Promise.all((m.attachments ?? []).map(async (att) => {
       const cached = this.media.get(src.info.id, `${m.chatId}|${m.id}|${att.id}`);
@@ -1348,7 +1385,7 @@ export class Hub {
     const mg = this.merges.get(p.chatId);
     switch (method) {
       case "history": case "search": case "send": case "scheduleMessage": case "forward": case "members": case "setChatFlags": case "setAlias": case "markRead": case "chatMedia": case "markChatRead": case "pins": return p;
-      case "attachment": case "react": case "pin": case "edit": case "delete": case "vote": case "editEvent": {
+      case "attachment": case "openViewOnce": case "react": case "pin": case "edit": case "delete": case "vote": case "editEvent": {
         if (!mg) throw new Error("This merged chat no longer exists.");
         const owner = (p.messageId && this.ownerOf(mg, p.messageId)) || undefined;
         if (!owner) throw new Error("That message is not part of this merged chat.");
