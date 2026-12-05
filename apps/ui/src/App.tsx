@@ -528,7 +528,9 @@ export default function App() {
     if (src?.kind === "offline") return local().then((h: Message[]) => live() && apply(h, offlineLine(src)), (e) => setHist((s) => ({ ...s, [id]: { status: "error", since: Date.now(), error: e?.message ?? String(e) } })));
     // First paint from the local archive. A chat opened from a notification must show that message at once; waiting for the
     // messenger's own answer left the chat looking empty for as long as it took (issue #94). The answer replaces this when it comes.
-    local().then((h: Message[]) => { if (live() && !settled && h?.length) setMsgs((m) => (m[id] ? m : { ...m, [id]: h })); }, () => {}); // also for a quiet reload: its chat may have been dropped meanwhile
+    // also after a reconnect (refresh): the open chat may have been dropped meanwhile. Not for other quiet reloads (after a send, an
+    // edit): those keep what is shown, and an archive read racing them put an older copy over a fresh edit (e2e "merge > per-message actions")
+    if (!quiet || refresh) local().then((h: Message[]) => { if (live() && !settled && h?.length) setMsgs((m) => (m[id] ? m : { ...m, [id]: h })); }, () => {});
     let timedOut = false;
     const timer = setTimeout(() => { // no answer in time: show the archive, keep waiting in the background
       timedOut = true; if (!live()) return;
