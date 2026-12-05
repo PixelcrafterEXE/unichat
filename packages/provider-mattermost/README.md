@@ -64,8 +64,11 @@ reactions. REST rate limiting: HTTP 429 and `X-RateLimit-Reset` / `Retry-After` 
 ## Capabilities / behaviour notes
 spaces, reactions, edits, deletes, replies, attachments, typing, startChat, createGroup, backfill, leaveChat, manageMembers, renameChat, avatars,
 refreshChat, sync = true; profile = displayName (reads nickname, else first+last, else username; writes **nickname**), about (= `position`), avatar.
-`readReceipts = false` (Mattermost has none). `markRead` IS implemented (`POST /channels/members/me/view`) but the current UI only calls it when
-`capabilities.readReceipts && settings.sendReadReceipts` - see "Contract issues" in the report: unread counters will not clear from UniChat until that is fixed.
+`readReceipts = true`, `receiptDetails = true`: Mattermost has no per-message receipts, so in **direct and group messages** a post of mine counts as
+read by everyone whose `last_viewed_at` (`GET /channels/{id}/members`) came after it; the receipt says who and when (that member's last view).
+No event says when someone else looks at a channel, so the marks are read when a chat is loaded, when someone else posts there, and once a minute
+for chats that still have posts of mine not everyone has seen (at most 30 per round). Public / private channels get no read status.
+`markRead` is `POST /channels/members/me/view`. Not checked on a real server.
 - `react(null)` removes ALL of my reactions on that post (the contract does not say which one). Adding a reaction does not remove others.
 - `createGroup`: group messages have no name (ignored) and 3-8 people including you. Channel creation in a team is not offered (the contract has no team context).
 - `leaveChat` on a DM/GM hides it (preference `direct_channel_show` / `group_channel_show` = false) because Mattermost cannot leave them.

@@ -73,6 +73,7 @@ test("deleting the archive left on the source after a move does not take the cha
   await new Promise((r) => setTimeout(r, 900));
   intact(B, M, "target");
   assert.ok(liveOf(B, IG), "the account keeps running on the target");
+  assert.equal(B.store.listAccounts().find((a) => a.id === IG)?.status, "active", "and stays active in B's store (it would not start after a restart otherwise)");
   const r = await row(B, M); assert.deepEqual([...(r!.mergeMembers ?? [])].sort(), [IG_ANN, SG_ANN].sort(), "B: the row shows both members");
   assert.equal(r!.mergeSendVia, IG_ANN);
   const a = await row(A, M); assert.deepEqual(a?.mergeMembers, [SG_ANN], "A: the merged row shows what is still here");

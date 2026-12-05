@@ -14,7 +14,7 @@ import {
 
 export const CAPABILITIES: Capabilities = {
   spaces: true, reactions: true, pinMessages: true, edits: true, deletes: true, replies: true, attachments: true, typing: true,
-  readReceipts: false, markRead: true, customEmoji: true, // Mattermost has no per-message receipts (see README: the UI gates markRead on this flag)
+  readReceipts: true, receiptDetails: true, markRead: true, customEmoji: true, // no per-message receipts: in direct / group messages "read" comes from the others' last_viewed_at (see README)
   startChat: true, createGroup: true, backfill: true, fetchHistory: true, e2ee: false,
   leaveChat: true, manageMembers: true, renameChat: true, mentions: true, createSpace: true, joinSpace: true, leaveSpace: true, block: false, polls: false, location: false, contactCards: false,
   avatars: true, refreshChat: true, sync: true, privacy: false, presence: true,
@@ -79,6 +79,7 @@ class MattermostConnector implements Connector {
   // ---------------------------------------------------------------- presence: POST /users/status/ids for the peers of our direct messages, once a minute (one request, at most 200 ids)
   private presenceOn = true; private presenceTimer?: ReturnType<typeof setInterval>; private presenceSeen = new Map<string, string>();
   setPresenceEnabled(on: boolean) { this.presenceOn = on; if (!on) { this.presenceSeen.clear(); } else if (this.api && !this.stopped) void this.pollStatus(); }
+  private async pollViews() { for (const c of [...this.mine.keys()].slice(0, 30)) { if (this.stopped) return; await this.loadViews(c); } }
   private async pollStatus() {
     const api = this.api, me = this.me?.id; if (!api || !me || this.stopped || !this.presenceOn) return;
     const peers = new Map<string, string[]>(); // user id -> direct channels
@@ -241,7 +242,7 @@ class MattermostConnector implements Connector {
       try {
         const prevHigh = first ? 0 : this.highWater;
         await this.bootstrap(api);
-        void this.pollStatus(); if (!this.presenceTimer) this.presenceTimer = setInterval(() => { void this.pollStatus(); }, 60_000);
+        void this.pollStatus(); if (!this.presenceTimer) this.presenceTimer = setInterval(() => { void this.pollStatus(); void this.pollViews(); }, 60_000);
         if (!first && prevHigh) await this.catchUp(prevHigh);
         first = false;
         const connected = await this.connectWs(s);
@@ -371,8 +372,46 @@ class MattermostConnector implements Connector {
     }));
   }
 
+  // ---------------------------------------------------------------- read status (direct and group messages only)
+  // Mattermost has no read receipts, but every channel member has last_viewed_at: a post of mine is read by everyone whose last view came after it.
+  // Nothing tells us when someone else looks at a channel, so the others' marks are read when a chat is loaded, when they post there, and once a
+  // minute (with presence) for chats that still have posts of mine not everyone has seen (at most 30 chats per round).
+  private views = new Map<string, Record<string, number>>(); private mine = new Map<string, Map<string, number>>();
+  private dmOrGroup(chatId: string) { const t = this.channels.get(chatId)?.type; return t === "D" || t === "G"; }
+  private noteMine(p: MmPost) {
+    if (p.user_id !== this.me?.id || p.root_id || p.delete_at || !this.dmOrGroup(p.channel_id)) return;
+    const v = this.views.get(p.channel_id); if (v && Object.keys(v).length && Object.values(v).every((t) => t >= p.create_at)) return; // already seen by all
+    let m = this.mine.get(p.channel_id); if (!m) this.mine.set(p.channel_id, (m = new Map()));
+    m.set(p.id, p.create_at); if (m.size > 200) m.delete(m.keys().next().value!);
+  }
+  private async loadViews(chatId: string) {
+    const api = this.api, me = this.me?.id; if (!api || !me || !this.dmOrGroup(chatId)) return;
+    let got: { user_id: string; last_viewed_at?: number }[];
+    try { got = await api.get(`/channels/${chatId}/members?page=0&per_page=200`); } catch { return; } // best effort: retried at the next round
+    const old = this.views.get(chatId) ?? {}, next: Record<string, number> = {};
+    for (const x of got) if (x.user_id && x.user_id !== me) next[x.user_id] = Math.max(old[x.user_id] ?? 0, Number(x.last_viewed_at) || 0);
+    this.views.set(chatId, next);
+    const m = this.mine.get(chatId); if (!m) return;
+    for (const [by, to] of Object.entries(next)) {
+      const from = old[by] ?? 0; if (to <= from) continue;
+      for (const [id, at] of m) if (at > from && at <= to) this.emit({ type: "receipt", data: { chatId, messageId: id, status: "read", by, at: new Date(to).toISOString() } });
+    }
+    const low = Object.values(next).length ? Math.min(...Object.values(next)) : 0;
+    for (const [id, at] of m) if (at <= low) m.delete(id);
+    if (!m.size) this.mine.delete(chatId);
+  }
+  /** status of my posts as loaded: read when someone else's last view came after it */
+  private withViews(chatId: string, ms: Message[]) {
+    const v = this.views.get(chatId); if (!v) return ms;
+    return ms.map((m) => {
+      if (!m.fromMe || m.system) return m;
+      const at = Date.parse(m.time), by = Object.entries(v).filter(([, t]) => t >= at);
+      return by.length ? { ...m, status: "read" as const, receipts: by.map(([id, t]) => ({ id, read: new Date(t).toISOString() })) } : m;
+    });
+  }
+
   private cachePost(p: MmPost) {
-    this.posts.delete(p.id); this.posts.set(p.id, p);
+    this.posts.delete(p.id); this.posts.set(p.id, p); this.noteMine(p);
     if (this.posts.size > 3000) this.posts.delete(this.posts.keys().next().value!);
     for (const f of p.metadata?.files ?? []) this.files.set(f.id, f);
     if (this.files.size > 5000) this.files.delete(this.files.keys().next().value!);
@@ -439,6 +478,7 @@ class MattermostConnector implements Connector {
         this.highWater = Math.max(this.highWater, p.create_at);
         if ((p.pending_post_id && this.pending.has(p.pending_post_id)) || this.seen.has(p.id)) { this.cachePost(p); return; }
         this.rememberSeen(p.id);
+        if (p.user_id !== this.me?.id && this.mine.has(p.channel_id)) void this.loadViews(p.channel_id); // they wrote, so they have looked: read up to here
         let c = this.channels.get(p.channel_id);
         if (!c) { c = await this.loadChannel(p.channel_id); if (c) this.emit({ type: "chats-changed", data: { chatId: c.id } }); }
         if (c) { c.total_msg_count = (c.total_msg_count ?? 0) + (p.root_id ? 0 : 1); c.last_post_at = p.create_at; if (p.user_id === me) { const m = this.chanMembers.get(c.id); if (m) m.msg_count = c.total_msg_count; } }
@@ -630,8 +670,9 @@ class MattermostConnector implements Connector {
     const missing = [...new Set(ps.map((p) => p.root_id).filter((r): r is string => !!r && !this.posts.has(r)))].slice(0, 10);
     await Promise.all(missing.map(async (id) => { try { this.cachePost(await api.get<MmPost>(`/posts/${id}`)); } catch { /* preview only */ } }));
     await this.ensureUsers([...missing].map((id) => this.posts.get(id)?.user_id ?? ""));
+    if (this.dmOrGroup(chatId)) await this.loadViews(chatId);
     const ctx = this.msgCtx();
-    return ps.reverse().map((p) => mapPost(p, ctx)).filter((m): m is Message => !!m);
+    return this.withViews(chatId, ps.reverse().map((p) => mapPost(p, ctx)).filter((m): m is Message => !!m));
   }
 
   async members(chatId: string): Promise<Contact[]> {

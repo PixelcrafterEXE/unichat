@@ -704,11 +704,37 @@ export class SignalClient {
   async downloadAttachment(attachmentId: string): Promise<{ data: Uint8Array; mime: string; name?: string }> {
     const ref = this.store.data.attachments[attachmentId];
     if (!ref) throw new Error("unknown attachment (not received by this device)");
+    if (ref.viewOnce) throw new Error("view-once media opens only in its one-time viewer");
     return { data: await downloadAttachment(ref), mime: ref.contentType || "application/octet-stream", name: ref.fileName };
+  }
+
+  /**
+   * View-once media: fetch it ONCE, forget its key, then tell the sender (a VIEWED receipt, only when read receipts are on, like the
+   * phone does) and my other devices (SyncMessage.ViewOnceOpen, so the phone shows it as opened too). Telling is best effort: the media
+   * was already shown, so a failed notice must not make it openable again.
+   */
+  async openViewOnce(messageId0: string, attachmentId: string): Promise<{ data: Uint8Array; mime: string; name?: string }> {
+    const ref = this.store.data.attachments[attachmentId];
+    if (!ref?.viewOnce || !attachmentId.startsWith(messageId0 + "#")) throw new Error("this view-once message can only be opened on your phone");
+    const data = await this.fetchAttachment(ref);
+    this.forgetViewOnce(messageId0);
+    const t = parseMessageId(messageId0), timestamp = this.nextTimestamp();
+    if (this.store.account?.readReceipts) await this.sender.deliver(t.author, { receiptMessage: { type: ReceiptType.VIEWED, timestamp: [t.timestamp] } }, timestamp, "message", { urgent: false }).catch(() => {});
+    await this.sender.deliver(this.ours, { syncMessage: { viewOnceOpen: { senderAci: t.author, timestamp: t.timestamp } } }, timestamp, "sync").catch(() => {});
+    return { data, mime: ref.contentType || "application/octet-stream", ...(ref.fileName ? { name: ref.fileName } : {}) };
+  }
+  /** The CDN download (a seam for tests). */
+  protected fetchAttachment(ref: import("../store/types.js").AttachmentRef): Promise<Uint8Array> { return downloadAttachment(ref); }
+  /** Drop the keys of a view-once message's media. */
+  forgetViewOnce(msgId: string): void {
+    for (const k of Object.keys(this.store.data.attachments)) if (k.startsWith(msgId + "#")) delete this.store.data.attachments[k];
+    this.store.touch();
   }
 
   async send(chatId: string, msg: OutgoingMessage): Promise<Message> {
     if (msg.location) throw new NotImplementedError("sending locations (Signal has no location message type)");
+    if (msg.viewOnce && (msg.attachments?.length !== 1 || !/^(image|video)$/.test(msg.attachments[0]!.kind))) throw new Error("View once works with one photo or video.");
+    if (msg.viewOnce && msg.text.trim()) throw new Error("Signal view-once media has no caption: send the text as its own message.");
     if (msg.poll && isGroupChatId(chatId)) throw new NotImplementedError("polls in Signal groups");
     const t = await this.target(chatId);
     const peer = chatId;
@@ -745,6 +771,7 @@ export class SignalClient {
       this.requireChat();
       dm.attachments = [];
       for (const a of outAtt) dm.attachments.push(await uploadAttachment(this.requireChat(), this.cdnHttp, a, Date.now(), { auth: this.serviceAuth() })); // upload ONCE, fan out the pointers
+      if (msg.viewOnce) dm.isViewOnce = true;
     }
     let previewImage: { data: Uint8Array; mime: string } | undefined;
     if (!outAtt.length && !msg.poll && !msg.contacts?.length) previewImage = await this.attachLinkPreview(dm, msg, timestamp);
@@ -758,7 +785,7 @@ export class SignalClient {
     if (outAtt.length) attachDebug("send", attBytes, 0, "ok");
     const sentAtt = (dm.attachments ?? []).map((p, i): import("@unimsg/core").Attachment => {
       const aid = `${id}#${i}`, o = outAtt[i]!;
-      this.store.rememberAttachment(aid, { cdnNumber: p.cdnNumber, cdnKey: p.cdnKey, key: Buffer.from(p.key!).toString("base64"), digest: Buffer.from(p.digest!).toString("base64"), size: p.size, contentType: p.contentType, fileName: p.fileName });
+      if (!dm.isViewOnce) this.store.rememberAttachment(aid, { cdnNumber: p.cdnNumber, cdnKey: p.cdnKey, key: Buffer.from(p.key!).toString("base64"), digest: Buffer.from(p.digest!).toString("base64"), size: p.size, contentType: p.contentType, fileName: p.fileName }); // my own view-once media is not kept: the sender cannot open it either
       return { id: aid, kind: o.kind === "sticker" ? "image" : o.kind, mime: p.contentType!, name: p.fileName, size: p.size, width: p.width, height: p.height,
         ...(o.durationMs ? { durationMs: o.durationMs } : {}), ...(o.waveform?.length ? { waveform: o.waveform } : {}), ...(p.flags === 8 ? { gif: true } : {}) };
     });
@@ -775,7 +802,7 @@ export class SignalClient {
     this.inbound.releaseSent(id); // early receipts are delivered after the caller has the Message
     return {
       id, chatId: peer, sender: "Me", senderId: this.ours, text: msg.text, time: new Date(timestamp).toISOString(), fromMe: true,
-      status: "sent", ...(msg.forwarded ? { forwarded: true } : {}), ...(timer ? { expiresIn: timer } : {}),
+      status: "sent", ...(msg.forwarded ? { forwarded: true } : {}), ...(timer ? { expiresIn: timer } : {}), ...(dm.isViewOnce ? { viewOnce: true } : {}),
       ...(dm.quote ? { replyTo: { messageId: msg.replyToMessageId!, } } : {}),
       ...(msg.contacts?.length ? { contacts: msg.contacts } : {}),
       ...(sentAtt.length ? { attachments: sentAtt } : {}),

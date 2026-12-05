@@ -51,6 +51,17 @@ test("edit beats the stale unedited copy, deletion is sticky and clears reaction
   const rx = joinMessage(del, { m: { ...base, reactions: [{ emoji: "👍", senderIds: ["u"] }] }, c: z, r: "0000000099999-0000-d3" });
   assert.deepEqual(rx.m.reactions, []);
 });
+test("view-once: opened is sticky in both orders (earliest open wins) and an unopened copy never brings the media back", () => {
+  const z = "0000000000000-0000-d1";
+  const unopened: MsgRec = { m: { ...base, text: "", viewOnce: true, viewOnceKind: "image", viewOnceCaption: "cap", attachments: [{ id: "a0", kind: "image", mime: "image/jpeg" }] }, c: "0000000009000-0000-d2", r: z };
+  const opened: MsgRec = { m: { ...base, text: "", viewOnce: true, viewOnceKind: "image", viewOnceOpened: "2026-01-02T00:00:00.000Z" }, c: "0000000001000-0000-d1", r: z };
+  const earlier: MsgRec = { m: { ...opened.m, viewOnceOpened: "2026-01-01T00:00:00.000Z" }, c: z, r: z };
+  for (const j of [joinMessage(unopened, opened), joinMessage(opened, unopened)]) {
+    assert.equal(j.m.viewOnceOpened, "2026-01-02T00:00:00.000Z"); assert.equal(j.m.attachments, undefined); assert.equal(j.m.viewOnceCaption, undefined); assert.equal(j.m.viewOnceKind, "image");
+  }
+  assert.equal(canon(joinMessage(opened, earlier).m), canon(joinMessage(earlier, opened).m));
+  assert.equal(joinMessage(opened, earlier).m.viewOnceOpened, "2026-01-01T00:00:00.000Z");
+});
 test("reactions are an add/remove set: concurrent reactions of two devices both survive, a removal beats only the add it saw", () => {
   const z = "0000000000000-0000-d1";
   const none: MsgRec = { m: { ...base }, c: z, r: z };

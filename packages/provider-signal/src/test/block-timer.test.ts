@@ -76,7 +76,7 @@ test("setDisappearing: timer-update DataMessage to the peer and as transcript; c
   await assert.rejects(h.client.setDisappearing("g.abc", 60), /group/i);
 });
 
-test("receive: message expiresIn, view-once flag + placeholder (media not downloadable), sticker attachment", async () => {
+test("receive: message expiresIn, view-once flag (media only for the one-time viewer), sticker attachment", async () => {
   const h = await setup();
   const out: Message[] = [];
   const inb = new Inbound("acc", h.client.store, (e) => { if (e.type === "message") out.push(e.data); });
@@ -85,8 +85,9 @@ test("receive: message expiresIn, view-once flag + placeholder (media not downlo
   assert.equal(out[0]!.expiresIn, 60);
   await inb.handle({ senderAci: A, senderDevice: 1, sealed: false, content: { dataMessage: { timestamp: 2, isViewOnce: true, attachments: [{ ...ptr("vo"), contentType: "image/jpeg" }] } } }, 2);
   assert.equal(out[1]!.viewOnce, true);
-  assert.match(out[1]!.text, /View-once/);
-  assert.equal(h.client.store.data.attachments[`${out[1]!.id}#0`], undefined);
+  assert.equal(out[1]!.text, "");
+  assert.equal(h.client.store.data.attachments[`${out[1]!.id}#0`]!.viewOnce, true);
+  await assert.rejects(h.client.downloadAttachment(`${out[1]!.id}#0`), /one-time viewer/);
   await inb.handle({ senderAci: A, senderDevice: 1, sealed: false, content: { dataMessage: { timestamp: 3, sticker: { packId: randomBytes(16), stickerId: 4, emoji: "x", data: ptr("st") } } } }, 3);
   const s = out[2]!;
   assert.equal(s.attachments![0]!.kind, "sticker");

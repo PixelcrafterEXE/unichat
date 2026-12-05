@@ -2,12 +2,13 @@
 // throttled lookup of mute state so they can be unit-tested under plain Node.
 import type { NotifyContent } from "./bridge-protocol.js";
 
-interface Msg { id: string; chatId: string; mergeId?: string; sender?: string; text?: string; fromMe?: boolean; historical?: boolean; time?: string; deleted?: boolean; system?: unknown; attachments?: { kind?: string }[]; location?: unknown; poll?: unknown }
+interface Msg { viewOnce?: boolean; viewOnceKind?: string; id: string; chatId: string; mergeId?: string; sender?: string; text?: string; fromMe?: boolean; historical?: boolean; time?: string; deleted?: boolean; system?: unknown; attachments?: { kind?: string }[]; location?: unknown; poll?: unknown }
 interface ChatInfo { id: string; name?: string; kind?: string; muted?: boolean; archived?: boolean; starred?: boolean; spaceId?: string; unread?: number }
 interface SpaceInfo { id: string; muted?: boolean }
 export interface Snapshot { chats?: ChatInfo[]; spaces?: SpaceInfo[] }
 
 export function summarize(m: Msg): string {
+  if (m.viewOnce) return "View once " + (({ image: "photo", video: "video", voice: "voice message" } as Record<string, string>)[m.viewOnceKind ?? ""] ?? "media"); // never the caption
   if (m.text) return m.text.length > 300 ? m.text.slice(0, 300) + "…" : m.text;
   const a = m.attachments?.[0];
   if (a) return ({ image: "Photo", video: "Video", audio: "Voice message", voice: "Voice message", file: "File" } as Record<string, string>)[a.kind ?? ""] ?? "Attachment";

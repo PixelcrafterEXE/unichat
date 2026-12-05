@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
-import type { Chat, Contact, Message } from "./types";
+import { viewOnceLabel, type Chat, type Contact, type Message } from "./types";
 import type { MessageReceipt } from "../../../packages/core/src/model";
 import { Avatar, fmtDate, fmtTimeSec } from "./util";
 import { Modal } from "./Modals";
@@ -18,7 +18,7 @@ export function fmtExact(iso?: string): string {
   return fmtDate(d, { day: "numeric", month: "short", ...(d.getFullYear() !== now.getFullYear() ? { year: "numeric" } : {}) }) + ", " + t;
 }
 const ts = (s?: string) => (s ? Date.parse(s) || 0 : 0);
-const previewOf = (m: Message) => m.text || (m.attachments?.length ? ({ image: "Photo", video: "Video", audio: "Audio", voice: "Voice message", file: m.attachments[0].name ?? "File", sticker: "Sticker" }[m.attachments[0].kind]) : m.poll ? "Poll: " + m.poll.question : m.location ? "Location" : m.contacts?.length ? "Contact" : "Message");
+const previewOf = (m: Message) => (m.viewOnce ? viewOnceLabel(m.viewOnceKind) : "") || m.text || (m.attachments?.length ? ({ image: "Photo", video: "Video", audio: "Audio", voice: "Voice message", file: m.attachments[0].name ?? "File", sticker: "Sticker" }[m.attachments[0].kind]) : m.poll ? "Poll: " + m.poll.question : m.location ? "Location" : m.contacts?.length ? "Contact" : "Message");
 
 /** Split receipts into who read it, who only got it (newest first), and the ids that have nothing yet. Exported for tests of the logic. */
 export function splitReceipts(rs: MessageReceipt[], memberIds: string[], senderId: string) {

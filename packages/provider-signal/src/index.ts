@@ -17,6 +17,7 @@ export const capabilities: Capabilities = {
   ...NO_CAPABILITIES,
   reactions: true, pinMessages: true, pinDurations: [86400, 604800, 2592000, 0 /* until removed */], edits: true, deletes: true, replies: true, typing: true, readReceipts: true, receiptDetails: true,
   contactCards: true, mentions: true, block: true, disappearing: true, disappearingDurations: [30, 300, 3600, 28800, 86400, 604800, 2419200], createGroup: true, manageMembers: true, renameChat: true, chatDescription: true, chatPicture: true, leaveChat: true, e2ee: true, startChat: true, sync: true, polls: true, attachments: true, voiceNotes: true, privacy: true, avatars: true, profile: { displayName: true, about: true, avatar: true },
+  viewOnce: true, viewOnceSend: true, // view-once photos / videos: opened once (VIEWED receipt + ViewOnceOpen sync), sent with isViewOnce
   presence: false, // Signal has no presence (online / last seen) at all
   // location, backfill, spaces: false (not implemented / not offered by Signal)
 };
@@ -54,6 +55,7 @@ class SignalConnector implements Connector {
   async downloadAttachment(_chatId: string, _messageId: string, attachmentId: string) {
     return this.client.downloadAttachment(attachmentId);
   }
+  openViewOnce(_chatId: string, messageId: string, attachmentId: string) { return this.client.openViewOnce(messageId, attachmentId); }
 
   /** Signal history import (core signalimport/): who this account is, and phone number -> ACI for contacts we know. Read-only. */
   importIdentity() {

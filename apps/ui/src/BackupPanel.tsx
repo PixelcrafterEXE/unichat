@@ -1,5 +1,6 @@
 // Settings > "Backup & restore" and "Move to another device": export everything to one encrypted file, import it on another install, and the single-chat export.
-import { useEffect, useRef, useState } from "react";
+import { coalesce } from "./coalesce";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { Chat } from "./types";
 import { Download, Lock } from "./icons";
 import { core, fmtBytes, fmtDateTime, fmtDate } from "./util";
@@ -103,8 +104,8 @@ function ImportBox() {
 
 function Moved() {
   const [list, setList] = useState<any[]>([]), [err, setErr] = useState("");
-  const load = () => core.call("movedAccounts").then(setList, () => {});
-  useEffect(() => { load(); return core.on((ev) => { if (ev === "accounts-changed" || ev === "chats-changed") load(); }); }, []);
+  const load = useMemo(() => coalesce(() => core.call("movedAccounts").then(setList, () => {}), 1500), []); // chats-changed comes in bursts
+  useEffect(() => { load(); return core.on((ev) => { if (ev === "accounts-changed" || ev === "chats-changed") load(); }); }, [load]);
   if (!list.length) return null;
   return (
     <div className="box" id="bk-moved"><h3 style={{ marginTop: 0 }}>Moved accounts</h3>

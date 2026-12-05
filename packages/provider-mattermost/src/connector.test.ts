@@ -289,7 +289,7 @@ test("startChat / createGroup / members / rename / leave / markRead / typing / p
     await s.conn.updateProfile({ displayName: "New", about: "Dr." });
     assert.deepEqual(s.fake.reqs(/PUT \/users\/me\/patch/)[0].body, { nickname: "New", position: "Dr." });
     const p2 = await s.conn.updateProfile({ avatar: null }); assert.equal(p2.avatar, undefined);
-    assert.equal(s.conn.capabilities.readReceipts, false); assert.equal(s.conn.capabilities.block, false);
+    assert.equal(s.conn.capabilities.readReceipts, true, "derived from last_viewed_at in direct / group messages"); assert.equal(s.conn.capabilities.block, false);
   } finally { await s.close(); }
 });
 
@@ -414,5 +414,26 @@ test("DM with an incoming image: history carries the attachment and it downloads
     const a = m.attachments[0]; assert.deepEqual([a.kind, a.mime, a.name, a.width, a.height], ["image", "image/png", "pic.png", 4, 3]);
     const dl = await s.conn.downloadAttachment("c_dm", m.id, a.id);
     assert.deepEqual([dl.mime, dl.name, Buffer.from(dl.data).equals(PNG)], ["image/png", "pic.png", true]);
+  } finally { await s.close(); }
+});
+
+test("read status in direct and group messages from the others' last_viewed_at: on load, once a minute, and when they write; public channels are left alone", async () => {
+  const s = await setup(factory);
+  try {
+    await waitFor(s.connected);
+    const a = await s.conn.send("c_dm", { text: "to bob" }), g = await s.conn.send("c_gm", { text: "to both" }); await s.conn.send("c_town", { text: "public" });
+    const at = (m: any) => Date.parse(m.time), rec = () => s.of("receipt");
+    s.fake.viewed.c_dm = { u_bob: at(a) + 5 }; await (s.conn as any).pollViews();
+    assert.deepEqual(rec().map((r: any) => [r.chatId, r.messageId, r.status, r.by]), [["c_dm", a.id, "read", "u_bob"]]);
+    assert.equal(s.fake.reqs(/^GET \/channels\/c_town\/members/).length, 0, "public channels: never asked");
+    // a group: one reader is enough for "read", the receipt says who; the second reader gets their own receipt and then the post is done
+    s.fake.viewed.c_gm = { u_bob: at(g) + 1, u_carol: at(g) - 1 }; await (s.conn as any).pollViews();
+    assert.deepEqual(rec().slice(1).map((r: any) => [r.messageId, r.by]), [[g.id, "u_bob"]]);
+    s.fake.viewed.c_gm.u_carol = at(g) + 2; s.fake.addPost("c_gm", "u_carol", "seen it"); s.fake.push("posted", { post: JSON.stringify(s.fake.posts.c_gm.at(-1)) }, { channel_id: "c_gm" });
+    await waitFor(() => rec().some((r: any) => r.messageId === g.id && r.by === "u_carol"), 4000, "carol's receipt after she wrote");
+    const n = rec().length; await (s.conn as any).pollViews(); assert.equal(rec().length, n, "nothing twice");
+    // loading: my posts come with status read and who
+    const h = await s.conn.history("c_gm", { limit: 10 }), mine = h.find((m: any) => m.id === g.id)!;
+    assert.equal(mine.status, "read"); assert.deepEqual(mine.receipts.map((r: any) => r.id).sort(), ["u_bob", "u_carol"]);
   } finally { await s.close(); }
 });

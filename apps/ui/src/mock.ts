@@ -24,8 +24,8 @@ const caps = (o: object = {}) => ({ spaces: false, reactions: true, edits: true,
   typing: true, readReceipts: true, startChat: true, createGroup: true, backfill: false, e2ee: true, location: true, contactCards: true, voiceNotes: true,
   leaveChat: true, manageMembers: true, renameChat: true, chatPicture: true, chatDescription: true, block: true, createSpace: true, joinSpace: true, polls: true, leaveSpace: true, ...o });
 const providers: ProviderInfo[] = [
-  { name: "whatsapp", displayName: "WhatsApp", login: "qr", capabilities: caps({ privateReply: true, pinMessages: true, pinDurations: [86400, 604800, 2592000], spaces: true, receiptDetails: true, presence: true, profile: { displayName: true, about: true, avatar: true }, privacy: true, events: true, eventEdit: true, refreshChat: true, disappearing: true, disappearingDurations: [86400, 604800, 7776000] }) },
-  { name: "signal", displayName: "Signal", login: "qr", capabilities: caps({ spaces: false, manageMembers: false, renameChat: false, leaveChat: false, createSpace: false, joinSpace: false, polls: false, leaveSpace: false, sync: true, disappearing: true, disappearingDurations: [30, 300, 3600, 28800, 86400, 604800, 2419200] }) },
+  { name: "whatsapp", displayName: "WhatsApp", login: "qr", capabilities: caps({ viewOnce: true, viewOnceSend: true, privateReply: true, pinMessages: true, pinDurations: [86400, 604800, 2592000], spaces: true, receiptDetails: true, presence: true, profile: { displayName: true, about: true, avatar: true }, privacy: true, events: true, eventEdit: true, refreshChat: true, disappearing: true, disappearingDurations: [86400, 604800, 7776000] }) },
+  { name: "signal", displayName: "Signal", login: "qr", capabilities: caps({ viewOnce: true, viewOnceSend: true, spaces: false, manageMembers: false, renameChat: false, leaveChat: false, createSpace: false, joinSpace: false, polls: false, leaveSpace: false, sync: true, disappearing: true, disappearingDurations: [30, 300, 3600, 28800, 86400, 604800, 2419200] }) },
   { name: "matrix", displayName: "Matrix", login: "form", capabilities: caps({ pinMessages: true, spaces: true, receiptDetails: true, backfill: true, fetchHistory: true, contactCards: false, presence: true, verification: true, profile: { displayName: true, avatar: true }, privacy: true }) },
   // Discord: the provider-level caps are the defaults; each ACCOUNT overrides them (bot vs user mode), see `accounts` below
   { name: "discord", displayName: "Discord", login: "form", capabilities: caps({ spaces: true, e2ee: false, backfill: true, fetchHistory: true, location: false, contactCards: false, voiceNotes: false, createGroup: false, manageMembers: false, renameChat: false, chatPicture: false, block: false, createSpace: false, joinSpace: false, mentions: true, readReceipts: false, markRead: true, customEmoji: true }) },
@@ -151,6 +151,16 @@ m("wa-1:anna", "Anna Becker", "", 30, { contacts: [{ name: "Tom Hartmann", phone
   store["wa-1:anna"].push({ id, chatId: "wa-1:anna", sender: "Anna Becker", senderId: "Anna", text: "", time: ago(12), fromMe: false, attachments: [{ id: aid, kind: "voice", mime: "audio/wav", durationMs: 800, waveform: [10,25,60,90,40,70,100,55,30,45,80,35,20,65,50,15] }] }); }
 { const id = "m" + ++seq; const aid = "att" + ++seq; files.set(`${id}|${aid}`, { b64: b64("Packliste\n- Boots\n- Snacks"), mime: "text/plain", name: "packing-list.txt" });
   store["wa-1:anna"].push({ id, chatId: "wa-1:anna", sender: "Anna Becker", senderId: "Anna", text: "Packing list, see https://example.org/hike", time: ago(5), fromMe: false, attachments: [{ id: aid, kind: "file", mime: "text/plain", name: "packing-list.txt", size: 24_000 }] }); }
+// ?mock&viewonce=1: view-once media in Anna's chat (#115): an unopened photo with a caption, one only the phone can open, an opened one, my own
+const viewOnceCaptions = new Map<string, string>();
+if (typeof location !== "undefined" && new URLSearchParams(location.search).has("viewonce")) {
+  const vo = (min: number, o: Partial<Message>, id = "m" + ++seq) => { store["wa-1:anna"].push({ id, chatId: "wa-1:anna", sender: "Anna Becker", senderId: "Anna", text: "", time: ago(min), fromMe: false, viewOnce: true, ...o }); return id; };
+  const pid = "m" + ++seq, pic = img(pid, "Only once", "#7c5cf0", "#25d366"); delete pic.thumbnailDataUrl;
+  vo(4, { attachments: [pic], viewOnceKind: "image" }, pid); viewOnceCaptions.set(pid, "Just for you");
+  vo(3.5, { viewOnceKind: "video" });
+  vo(3, { viewOnceKind: "voice", viewOnceOpened: ago(2) });
+  vo(2.5, { sender: "You", senderId: "You", fromMe: true, status: "read", viewOnceKind: "image" });
+}
 { const id = "m" + ++seq; const aid = "att" + ++seq; files.set(`${id}|${aid}`, { b64: MOCK_WEBM_B64, mime: "video/webm", name: "funny.webm" }); // decodable bytes: a GIF plays inline, so the demo must not ship a blank one
   store["wa-1:ben"] = [...(store["wa-1:ben"] ?? []), { id, chatId: "wa-1:ben", sender: "Ben Fischer", senderId: "Ben", text: "", time: ago(620), fromMe: false, attachments: [{ id: aid, kind: "video", mime: "video/webm", name: "funny.webm", gif: true }] }]; }
 // Videos: a playable clip and two clips in one message (small tiles). ?mock&badmedia=1 adds a QuickTime file the browser cannot decode
@@ -542,7 +552,16 @@ export function mockTransport() {
         case "$webLogin": (globalThis as any).__webLoginReq = p; return (globalThis as any).__webLoginAnswer ?? { canceled: true };
         case "$takeShare": { const r = (globalThis as any).__shareIn ?? null; (globalThis as any).__shareIn = undefined; return r; }
         case "$share": (globalThis as any).__lastShare = p; return { started: true };
-        case "attachment": { if ((globalThis as any).__attachOffline) throw new Error("MSPhone is offline, so you can't do that now: this account is read-only until it is back."); const f = files.get(`${p.messageId}|${p.attachmentId}`) ?? (BIG ? BIG_FILE : undefined); if (!f) throw new Error("attachment expired"); return { dataBase64: f.b64, mime: f.mime, name: f.name }; }
+        case "openViewOnce": { // like the Hub: marked opened before the bytes go out, media and caption gone afterwards
+          const x = find(p.chatId, p.messageId); if (!x?.viewOnce) throw new Error("This is not a view-once message.");
+          if (x.viewOnceOpened) throw new Error("This view-once message was already opened.");
+          const a = x.fromMe ? undefined : x.attachments?.[0]; if (!a) throw new Error("This view-once message can only be opened on your phone.");
+          const f = files.get(`${x.id}|${a.id}`)!, caption = viewOnceCaptions.get(x.id);
+          files.delete(`${x.id}|${a.id}`); viewOnceCaptions.delete(x.id); x.viewOnceOpened = new Date().toISOString(); delete x.attachments;
+          ((globalThis as any).__viewOnceOpened ??= []).push(x.id);
+          emit("message-update", { chatId: x.chatId, messageId: x.id, patch: { viewOnceOpened: x.viewOnceOpened, attachments: [], text: "" } });
+          return { dataBase64: f.b64, mime: f.mime, kind: x.viewOnceKind, ...(caption ? { caption } : {}) }; }
+        case "attachment": { if (find(p.chatId, p.messageId)?.viewOnce) throw new Error("View-once media opens only in its own viewer, once."); if ((globalThis as any).__attachOffline) throw new Error("MSPhone is offline, so you can't do that now: this account is read-only until it is back."); const f = files.get(`${p.messageId}|${p.attachmentId}`) ?? (BIG ? BIG_FILE : undefined); if (!f) throw new Error("attachment expired"); return { dataBase64: f.b64, mime: f.mime, name: f.name }; }
         case "uploadStart": { const id = "up" + ++seq; (uploads[id] = ""); return { id }; }
         case "uploadChunk": { ((globalThis as any).__uploadPieces ??= []).push(p.dataBase64.length); uploads[p.id] = btoa(atob(uploads[p.id] ?? "") + atob(p.dataBase64)); return {}; }
         case "uploadDiscard": delete uploads[p.id]; return {};
@@ -567,14 +586,16 @@ export function mockTransport() {
             chats[idx] = { ...reqChat, id: target, provisional: undefined }; delete (chats[idx] as any).provisional; original.set(target, reqChat.name);
             emit("chat-resolved", { from: p.chatId, to: target, accountId: reqChat.accountId }); emit("chats-changed", { accountId: reqChat.accountId, chatId: target });
           }
-          const x: Message = { id, chatId: target, sender: "You", senderId: "You", text: p.text ?? "", time: new Date().toISOString(), fromMe: true, status: "sending", poll, card: evCard,
-            attachments: atts.length ? atts : undefined, location: p.location, contacts: p.contacts,
+          const vo = p.viewOnce === true ? { viewOnce: true, viewOnceKind: atts[0]?.kind === "video" ? "video" as const : "image" as const } : {}; // my own view-once keeps no media
+          const x: Message = { id, chatId: target, sender: "You", senderId: "You", text: vo.viewOnce ? "" : p.text ?? "", time: new Date().toISOString(), fromMe: true, status: "sending", poll, card: evCard, ...vo,
+            attachments: atts.length && !vo.viewOnce ? atts : undefined, location: p.location, contacts: p.contacts,
             replyTo: ref ? { messageId: ref.id, sender: ref.sender, textPreview: ref.text.slice(0, 80) || "Attachment" } : undefined };
           (store[target] ??= []).push(x); touch(target, x);
           const set = (status: Message["status"]) => { x.status = status; emit("receipt", { chatId: target, messageId: id, status }); const tc = chats.find((c) => c.id === target); if (tc && status) sendReceipts(store, emit, tc, id, status, tc.kind === "dm" ? [] : membersOf(target)); };
           later(() => set("sent"), 400); later(() => set("delivered"), 1500); later(() => set("read"), 3500);
           return x; }
         case "forward": { const src = p.message as Message;
+          if (src.viewOnce) throw new Error("View-once media cannot be forwarded.");
           const x = m(p.toChatId, "You", src.text, 0, { forwarded: true, status: "sent", location: src.location, contacts: src.contacts, attachments: src.attachments });
           for (const a of src.attachments ?? []) { const f = files.get(`${src.id}|${a.id}`); if (f) files.set(`${x.id}|${a.id}`, f); }
           touch(p.toChatId, x); emit("message", x); return x; }

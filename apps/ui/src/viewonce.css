@@ -1,0 +1,14 @@
+/* View-once media (#115): its own bubble, the one-time viewer, the "View once" toggle when sending. */
+.viewonce { display: flex; align-items: center; gap: 10px; background: var(--bg2); border: 1px solid var(--border); border-radius: var(--r-card); padding: 8px 12px 8px 8px; min-width: 200px; max-width: 320px; text-align: left; color: var(--fg); font: inherit; }
+button.viewonce { cursor: pointer; width: auto; margin: 0; } button.viewonce:hover:not(:disabled) { background: var(--hover); }
+.viewonce .voic { display: grid; place-items: center; width: 36px; height: 36px; border-radius: 50%; border: 2px dashed var(--accent); color: var(--accent); flex-shrink: 0; }
+.viewonce:not([data-viewonce="ready"]) .voic { border-color: var(--muted); color: var(--muted); }
+.viewonce .vot { display: flex; flex-direction: column; min-width: 0; } .viewonce .vot small { color: var(--muted); font-size: 12px; }
+.voviewer { user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; padding: 56px 16px 16px; }
+.voviewer .vohead { position: absolute; top: 0; left: 0; right: 0; display: flex; align-items: center; gap: 8px; padding: 12px 16px; color: #fff; font-weight: 600; }
+.voviewer .vohead .icon { margin-left: auto; color: #fff; }
+.voviewer img { pointer-events: none; max-height: 72vh; }
+.voviewer video { width: min(94vw, 1200px); max-height: 72vh; background: #000; border-radius: 6px; }
+.voviewer .vocap { color: #fff; margin: 0; max-width: min(94vw, 700px); text-align: center; white-space: pre-wrap; overflow-wrap: anywhere; }
+.voviewer .vonote { color: #fffa; font-size: 12px; text-align: center; max-width: 92vw; }
+.votoggle { display: flex; align-items: center; gap: 6px; flex-shrink: 0; cursor: pointer; color: var(--fg); } .votoggle input { width: auto; margin: 0; }

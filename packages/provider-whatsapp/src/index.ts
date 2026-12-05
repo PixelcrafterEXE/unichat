@@ -1,5 +1,6 @@
 // WhatsApp provider via Baileys 6.x (WhatsApp-Web multi-device protocol). See README.md for design + limits.
 // Unofficial: accounts can be banned and the protocol can break. Never log message text, keys or phone numbers.
+import { TtlCache } from "./ttlcache.js";
 import { fetchFile, rescue, type Fetcher } from "./mediacheck.js";
 import { mkdirSync, rmSync, appendFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -15,12 +16,12 @@ import makeWASocket, {
   type GroupMetadata, type UserFacingSocketConfig, type WAMessage, type WAMessageKey, type WASocket,
 } from "@whiskeysockets/baileys";
 import {
-  NO_CAPABILITIES,
+  NO_CAPABILITIES, viewOnceKindOf,
   type Attachment, type Capabilities, type Chat, type Connector, type Contact, type CoreEvent, type HistoryQuery, type Message,
   type MessagePatch, type OutgoingAttachment, type OutgoingMessage, type ProviderFactory, type Reaction, type Space,
 } from "@unimsg/core";
 import {
-  betterStatus, canon, chatKindOf, extract, unwrap, handleOf, handleToJid, isGroupJid, isLidJid, isMuted,
+  betterStatus, canon, chatKindOf, extract, hasViewOnceWrapper, unwrap, handleOf, handleToJid, isGroupJid, isLidJid, isMuted,
   isSupportedChat, isUserJid, normJid, num, preview, statusFromAck, parseInviteCode, summarizeParticipantResults, textOf, toIso,
 } from "./map.js";
 import { Store, type AlbumPart, type AttDesc, type StoredChat, type StoredEvent, type StoredMsg } from "./store.js";
@@ -94,6 +95,7 @@ const CAPS: Capabilities = {
   e2ee: true,
   mentions: true,
   fetchHistory: true, presence: true, // DM online / last seen (presenceSubscribe for recently active chats, max 30)
+  viewOnce: true, viewOnceSend: true, // view-once media: opened once (a "played" receipt), opened on the phone (its "played" receipt), sent with viewOnce
 };
 
 type Logger = NonNullable<UserFacingSocketConfig["logger"]>;
@@ -196,6 +198,9 @@ export function visualContent(a: OutgoingAttachment, data: Buffer, cap: { captio
     return { video: data, mimetype: "video/mp4", gifPlayback: true, ...cap };
   return a.kind === "video" && !gifBytes ? { video: data, mimetype: a.mime, ...cap } : { image: data, mimetype: a.mime, ...cap };
 }
+
+/** Receipt type for opening view-once media: "played" tells the sender (and my devices), "played-self" only my devices (read receipts off), like "read" / "read-self". */
+export const viewOnceReceiptType = (privacy: { readreceipts?: string } | undefined) => (privacy?.readreceipts === "all" ? "played" : "played-self");
 
 class WhatsAppConnector implements Connector {
   readonly capabilities = CAPS;
@@ -388,7 +393,9 @@ class WhatsAppConnector implements Connector {
     const sock = makeWASocket({
       auth: { creds: state.creds, // the cache INSIDE the aliasing (#117): on top, a session read as "<lid>.<dev>" and as "<pn>.<dev>" were two cached copies of one
       // stored record, each write overwrote the other's ratchet, and messages on the other session failed ("No matching sessions found")
-      keys: aliasSessions(makeCacheableSignalKeyStore(state.keys, silent), () => userMap({ lidToPn: this.store.data.lidToPn, own: { pn: this.selfPn, lid: this.selfLid } })) },
+      keys: aliasSessions(makeCacheableSignalKeyStore(state.keys, silent, new TtlCache(5 * 60_000)), () => userMap({ lidToPn: this.store.data.lidToPn, own: { pn: this.selfPn, lid: this.selfLid } })) },
+      // Baileys' own caches are node-cache instances that size every stored value for statistics (see ttlcache.ts): ours keep none
+      userDevicesCache: new TtlCache(5 * 60_000), msgRetryCounterCache: new TtlCache(60 * 60_000), callOfferCache: new TtlCache(5 * 60_000), placeholderResendCache: new TtlCache(60 * 60_000),
       ...(version ? { version } : {}),
       // Name shown on the phone's "Linked devices" is browser[0]; browser[1] is the platform type ("Desktop" -> DESKTOP).
       browser: ["UniChat", "Desktop", "1.0.0"],
@@ -945,6 +952,12 @@ class WhatsAppConnector implements Connector {
     const replyTo = this.replyOf(chatId, ex.context);
     if (replyTo) m.replyTo = replyTo;
     if (ex.attachment) m.attachments = [ex.attachment.att];
+    if (ex.attachment && (ex.viewOnce || hasViewOnceWrapper(w.message))) { // view-once: openable once, only when WhatsApp handed this device the media (never my own)
+      m.viewOnce = true; delete ex.attachment.att.thumbnailDataUrl; delete ex.attachment.att.waveform; // never previewed
+      const k = viewOnceKindOf([ex.attachment.att]); if (k) m.viewOnceKind = k;
+      const d = ex.attachment.desc;
+      if (fromMe || !d.mediaKey || (!d.directPath && !d.url)) delete m.attachments;
+    }
     if (ex.deleted) m.deleted = true;
     if (ex.card) m.card = ex.card;
     if (ex.location) { m.location = ex.location; if (m.location.live) m.location.updatedAt = m.time; }
@@ -964,7 +977,7 @@ class WhatsAppConnector implements Connector {
     const s: StoredMsg = { m, ts: (tsSec > 0 ? tsSec : Math.floor(Date.now() / 1000)) * 1000 };
     if (rawPart) s.pj = rawPart;
     if (w.key.remoteJid) s.rj = w.key.remoteJid;
-    if (ex.attachment) s.att = { [ex.attachment.att.id]: ex.attachment.desc };
+    if (ex.attachment && m.attachments) s.att = { [ex.attachment.att.id]: ex.attachment.desc };
     if (waiting) s.waiting = true;
     if (poll) s.poll = poll;
     const em = unwrap(w.message)?.eventMessage;
@@ -1683,6 +1696,7 @@ class WhatsAppConnector implements Connector {
           }
           continue;
         }
+        if (!key.fromMe && update.status === proto.WebMessageInfo.Status.PLAYED) { this.viewOnceOpenedElsewhere(chatId, id); continue; } // my phone opened it (1:1; groups report it as a plain read)
         const st = statusFromAck(update.status);
         // 1:1 acks carry no timestamp and no jid: the only recipient is the chat's peer, the time is when the ack reached us
         if (st && key.fromMe) this.applyStatus(chatId, id, st, isGroupJid(chatId) || (st !== "delivered" && st !== "read") ? undefined : chatId);
@@ -2016,6 +2030,41 @@ class WhatsAppConnector implements Connector {
   }
 
   async downloadAttachment(chatId: string, messageId: string, attachmentId: string) {
+    if (this.store.find(chatId, messageId)?.m.viewOnce) throw reasoned("view-once", "view-once media opens only in its one-time viewer");
+    return this.fetchMedia(chatId, messageId, attachmentId);
+  }
+
+  /**
+   * View-once media: download it once, forget its key and mark it opened here, then send the "played" receipt ("played-self" when read
+   * receipts are off), which tells the sender and my phone. The receipt is best effort: the media was already shown.
+   */
+  async openViewOnce(chatId: string, messageId: string, attachmentId: string) {
+    const s = this.store.find(chatId, messageId);
+    if (!s?.m.viewOnce || s.m.viewOnceOpened || s.m.fromMe || !s.att?.[attachmentId]) throw new Error("this view-once message can only be opened on your phone");
+    const r = await this.fetchMedia(chatId, messageId, attachmentId);
+    this.markViewOnceOpened(s, new Date().toISOString());
+    const sock = this.sock;
+    if (sock && this.opened) {
+      const k = this.keyOf(chatId, s);
+      try { await sock.sendReceipt(k.remoteJid!, k.participant ?? undefined, [messageId], viewOnceReceiptType(await sock.fetchPrivacySettings().catch(() => undefined)) as Parameters<WASocket["sendReceipt"]>[3]); }
+      catch (e) { dbg(`view-once receipt failed: ${classifyMediaError(e)}`); }
+    }
+    return r;
+  }
+  /** Opened (here or on the phone): media key, media and caption go from the provider's own store too. */
+  private markViewOnceOpened(s: StoredMsg, at: string) {
+    delete s.att; delete s.m.attachments; s.m.text = ""; s.m.viewOnceOpened = at; this.store.touch();
+  }
+  /** My phone opened a view-once message (its "played" receipt reached this device). */
+  private viewOnceOpenedElsewhere(chatId: string, messageId: string) {
+    const s = this.store.find(chatId, messageId);
+    if (!s?.m.viewOnce || s.m.viewOnceOpened) return;
+    const at = new Date().toISOString();
+    this.markViewOnceOpened(s, at);
+    this.emit({ type: "message-update", data: { chatId, messageId, patch: { viewOnceOpened: at } } });
+  }
+
+  private async fetchMedia(chatId: string, messageId: string, attachmentId: string) {
     const s = this.store.find(chatId, messageId);
     const d = s?.att?.[attachmentId];
     if (!s || !d) throw reasoned("not-cached", "attachment is not in the WhatsApp cache (message not seen by this session)");
@@ -2234,6 +2283,7 @@ class WhatsAppConnector implements Connector {
   async send(chatId: string, msg: OutgoingMessage): Promise<Message> {
     const sock = this.live();
     if (!isSupportedChat(chatId)) throw new Error("unsupported chat");
+    if (msg.viewOnce && (msg.attachments?.length !== 1 || !/^(image|video)$/.test(msg.attachments[0]!.kind) || msg.attachments[0]!.gif)) throw new Error("View once works with one photo or video.");
     let quoted: WAMessage | undefined;
     if (msg.replyToMessageId) {
       // a private reply quotes a message of another chat (the group it came in): WhatsApp shows it as "replied privately"
@@ -2277,7 +2327,7 @@ class WhatsAppConnector implements Connector {
       const data = Buffer.from(a.data);
       const cap = captionLeft ? { caption: captionLeft } : {};
       switch (a.kind) {
-        case "image": case "video": contents.push(visualContent(a, data, cap)); captionLeft = ""; break;
+        case "image": case "video": contents.push({ ...visualContent(a, data, cap), ...(msg.viewOnce ? { viewOnce: true } : {}) } as AnyMessageContent); captionLeft = ""; break;
         case "audio": contents.push({ audio: data, mimetype: a.mime, ...(a.durationMs ? { seconds: Math.round(a.durationMs / 1000) } : {}) }); break;
         case "voice": contents.push({ audio: data, mimetype: /ogg/i.test(a.mime) ? "audio/ogg; codecs=opus" : a.mime, ptt: true,
           ...(a.durationMs ? { seconds: Math.max(1, Math.round(a.durationMs / 1000)) } : {}),

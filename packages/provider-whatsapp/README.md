@@ -222,6 +222,19 @@ WhatsApp sends pictures / videos sent together as a parent `albumMessage` (expec
   (files, audio, text) are sent as before. OFF by default until it has been seen on a real phone; opt-in: `UNIMSG_WA_ALBUM_SEND=1`. Baileys 6.7.24 has no album API, so this recipe is ours: whether
   WhatsApp clients group it and where they show the quote is not verified on a real account.
 
+## View-once media (issue #115; offline-tested only, NOT verified live)
+- Receive: a `viewOnceMessage` / `V2` / `V2Extension` wrapper (checked on the raw message, because Baileys' `normalizeMessageContent`
+  removes it) or the media's own `viewOnce` flag makes `Message.viewOnce` (+ `viewOnceKind`); the thumbnail and waveform are dropped.
+  The media key is kept only when WhatsApp handed it to this device (`mediaKey` + a path) and the message is not my own; otherwise
+  the message has no attachment and the UI says "Open it on your phone". Whether WhatsApp still gives linked devices the key for
+  view-once media is not verified: the code handles both cases.
+- `downloadAttachment()` refuses view-once media; `openViewOnce()` downloads it once, drops key, media and caption from the provider
+  store, then sends a `played` receipt (`played-self` when read receipts are off, like `read` / `read-self`).
+- Opened on the phone: its `played` receipt reaches this device as `messages.update {status: PLAYED}` for an incoming 1:1 message and
+  emits `message-update {viewOnceOpened}`. In groups Baileys 6.7.24 reports it as a plain read (no way to tell), so a group
+  view-once opened on the phone stays openable here until opened.
+- Send: `OutgoingMessage.viewOnce` with one photo or video (not a GIF) goes out with Baileys' `viewOnce: true` (a `viewOnceMessage` wrapper).
+
 ## Limitations / TODO
 - Media thumbnails/duration on upload need Baileys' optional deps (`sharp` or `jimp`); not added.
 - No contacts/locations send or receive (shown as placeholder text), no forward, no mute/archive writes, no group admin ops.

@@ -203,10 +203,10 @@ export class HubExtras {
         for (let i = page.length - 1; i >= 0; i--) {
           const m = page[i]!;
           if (wa && m.replyTo?.messageId) replies.add(m.replyTo.messageId);
-          const fit = !m.deleted && (!cur || keyOf(m) < cur) && kindsOf(m).some((x) => kinds.has(x)), keep = fit && cands.length < 2 * want + 3;
+          const fit = !m.deleted && !m.viewOnce && (!cur || keyOf(m) < cur) && kindsOf(m).some((x) => kinds.has(x)), keep = fit && cands.length < 2 * want + 3;
           if (keep) cands.push(m);
           if (wa) seen.push(keep ? m : light(m));
-          if (!first || m.deleted) continue;
+          if (!first || m.deleted || m.viewOnce) continue; // view-once media is never shared media
           if (m.location) places++; for (const a of m.attachments ?? []) { if (a.kind === "image" || a.kind === "video") count.media++; else if (a.kind === "file") count.files++; else if (a.kind === "voice" || a.kind === "audio") count.voice++; } if (kindsOf(m).includes("links")) count.links++;
         }
         if (page.length < 500) break;

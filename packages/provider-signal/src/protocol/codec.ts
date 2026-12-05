@@ -132,6 +132,8 @@ export interface SyncMessage {
   callEvent?: CallEventPb;
   contacts?: { blob?: AttachmentPointer; complete?: boolean };
   keys?: { accountEntropyPool?: string; master?: Uint8Array };
+  /** I opened a view-once message on another device (or tell my other devices that I did here). */
+  viewOnceOpen?: SyncRead;
 }
 export const SyncRequestType = { CONTACTS: 1, BLOCKED: 3, CONFIGURATION: 4, KEYS: 5 } as const;
 export const FetchLatestType = { LOCAL_PROFILE: 1, STORAGE_MANIFEST: 2 } as const;

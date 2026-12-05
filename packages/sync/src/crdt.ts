@@ -5,7 +5,7 @@
 //   - register kinds (alias, flags, folder, chatFolder, merge, mesh, setting, account, chatCache, creds):
 //     last-writer-wins on the HLC stamp (device id breaks ties); a removal is a tombstone with its own stamp.
 //   - messages: a small composite, see joinMessage.
-import type { Message, Reaction } from "@unimsg/core";
+import { viewOnceSafe, type Message, type Reaction } from "@unimsg/core";
 
 export type Kind = "al" | "fl" | "fo" | "cf" | "me" | "ms" | "se" | "ac" | "cc" | "cr" | "msg";
 export const SEP = "\u0001";
@@ -144,6 +144,14 @@ export function joinMessage(a: MsgRec, b: MsgRec): MsgRec {
   // pin: its own last-writer-wins register (content stays with the edit winner), so a pin never loses to a stale copy and vice versa
   const pa = a.p ?? "", pb = b.p ?? "", pw = pa !== pb ? (pa > pb ? a : b) : pinSig(a.m) >= pinSig(b.m) ? a : b, p = pa > pb ? pa : pb;
   if (pw.m.pinned && !deleted) for (const k of PIN_KEYS) { if (pw.m[k] !== undefined) (out as any)[k] = pw.m[k]; }
+  // view-once: opened is sticky (the earliest open wins), and an opened copy never gets media or a caption back from an older one
+  if (a.m.viewOnce || b.m.viewOnce) {
+    out.viewOnce = true;
+    const at = [a.m.viewOnceOpened, b.m.viewOnceOpened].filter((x): x is string => !!x).sort()[0];
+    if (at) out.viewOnceOpened = at;
+    const kind = out.viewOnceKind ?? a.m.viewOnceKind ?? b.m.viewOnceKind; if (kind) out.viewOnceKind = kind;
+    return { m: viewOnceSafe(out), c: win.c, r: rxMaxStamp(x, a.r >= b.r ? a.r : b.r), x, ...(p ? { p } : {}) };
+  }
   return { m: out, c: win.c, r: rxMaxStamp(x, a.r >= b.r ? a.r : b.r), x, ...(p ? { p } : {}) };
 }
 /** Comparable fingerprint of what a replica holds for a message (used to detect "nothing changed"). */

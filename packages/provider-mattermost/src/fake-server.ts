@@ -34,6 +34,8 @@ export class FakeMM {
     c_town: { channel_id: "c_town", msg_count: 7, mention_count: 1 }, c_priv: { channel_id: "c_priv", msg_count: 4, notify_props: { mark_unread: "mention" } },
     c_t2: { channel_id: "c_t2", msg_count: 0 }, c_dm: { channel_id: "c_dm", msg_count: 2 }, c_gm: { channel_id: "c_gm", msg_count: 0 },
   };
+  /** channel -> user -> last_viewed_at (what other members' clients report when they look at the channel) */
+  viewed: Record<string, Record<string, number>> = {};
   posts: Record<string, any[]> = {};
   postById: Record<string, any> = {};
   files: Record<string, { info: any; data: Buffer }> = {};
@@ -208,7 +210,8 @@ export class FakeMM {
     if ((r = path.match(/^\/channels\/(\w+)\/members\/me$/))) return this.members[r[1]] ? json(this.members[r[1]]) : fail(404, "x");
     if ((r = path.match(/^\/channels\/(\w+)\/members$/))) {
       if (m === "POST") return this.opts.patEnabled === false ? fail(403, "api.context.permissions.app_error") : json({ channel_id: r[1], user_id: body.user_id }, 201);
-      return json(url.searchParams.get("page") === "0" ? [{ user_id: "u_me" }, { user_id: "u_bob" }, { user_id: "u_carol" }] : []);
+      const id = r[1], c = this.channels[id], who = c?.type === "D" ? String(c.name).split("__") : ["u_me", "u_bob", "u_carol"];
+      return json(url.searchParams.get("page") === "0" ? who.map((u) => ({ channel_id: id, user_id: u, last_viewed_at: this.viewed[id]?.[u] ?? 0 })) : []);
     }
     if ((r = path.match(/^\/channels\/(\w+)\/members\/(\w+)$/)) && m === "DELETE") return json({ status: "OK" });
     if ((r = path.match(/^\/channels\/(\w+)\/patch$/))) { Object.assign(this.channels[r[1]], body); return json(this.channels[r[1]]); }

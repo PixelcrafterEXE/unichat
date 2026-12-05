@@ -2,7 +2,7 @@
 export type {
   Space, Chat, ChatKind, ChatMerge, Message, Attachment, Reaction, Account, Contact, DeliveryStatus, Location, SharedContact, Card, CardImage,
 } from "../../../packages/core/src/model";
-export { cardsOf } from "../../../packages/core/src/model";
+export { cardsOf, viewOnceLabel } from "../../../packages/core/src/model";
 export type { Capabilities, LoginPrompt, LoginField, LoginWarning } from "../../../packages/core/src/provider";
 import type { Capabilities } from "../../../packages/core/src/provider";
 export interface ProviderInfo { name: string; displayName: string; login: "qr" | "form" | "link"; deprecated?: boolean; capabilities: Capabilities }

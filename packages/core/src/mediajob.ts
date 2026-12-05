@@ -27,7 +27,7 @@ export interface MediaProgress {
 
 /** Every downloadable item of a message: attachments and card images (same key the `attachment` RPC caches under). */
 export function mediaRefs(m: Message): { attachmentId: string; size?: number; name?: string }[] {
-  if (m.deleted || m.system) return [];
+  if (m.deleted || m.system || m.viewOnce) return []; // view-once media is only ever fetched by its one-time viewer
   const out = (m.attachments ?? []).map((a) => ({ attachmentId: a.id, size: a.size, name: a.name }));
   for (const c of cardsOf(m)) if (c.image?.attachmentId && !out.some((o) => o.attachmentId === c.image!.attachmentId)) out.push({ attachmentId: c.image.attachmentId, size: undefined, name: undefined });
   return out;

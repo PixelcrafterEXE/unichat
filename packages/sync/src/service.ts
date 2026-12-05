@@ -1278,8 +1278,8 @@ export class SyncService {
   }
 
   // ============================================================ media (lazy blob sync)
-  private wantMedia(m: { chatId: string; id: string; attachments?: { id: string; size?: number }[] }) {
-    const acct = acctOfChat(m.chatId); if (!acct || this.modeOf(acct) === "none") return;
+  private wantMedia(m: { chatId: string; id: string; viewOnce?: boolean; attachments?: { id: string; size?: number }[] }) {
+    const acct = acctOfChat(m.chatId); if (!acct || this.modeOf(acct) === "none" || m.viewOnce) return; // view-once media never travels between devices
     for (const a of m.attachments ?? []) {
       const ref = refOf(m.chatId, m.id, a.id); if (this.host.media.has(acct, ref)) continue;
       this.ledger.wantAdd({ ref, acct, chat: m.chatId, msg: m.id, att: a.id, size: Number(a.size) || 0, time: (m as any).time ?? "" });

@@ -192,8 +192,19 @@ export interface Message {
   forwarded?: boolean;
   /** The message disappears this many seconds after it was read/sent (disappearing timer in force when it was sent). Informational: the Hub never deletes by it. */
   expiresIn?: number;
-  /** Opened once, then gone (view-once media). The content is not available in UniChat. */
+  /**
+   * View-once media (a photo, video or voice message meant to be seen once). Shown as a "View once" bubble, never inline. While it is
+   * unopened and carries `attachments`, it opens ONCE through the Hub call "openViewOnce" (Capabilities.viewOnce); the bytes never enter
+   * the media cache, so they never reach backups, exports, search, shared media or other devices. Without attachments (my own, or a
+   * network that does not hand it to this device) it can only be opened on the phone. See viewOnceSafe().
+   */
   viewOnce?: boolean;
+  /** View-once: what it is. Kept after opening, so the bubble still says "photo" / "video" / "voice message". Absent = unknown. */
+  viewOnceKind?: ViewOnceKind;
+  /** View-once: when it was opened (here, on the phone or on another device; ISO). Its media and caption are gone from this device then. */
+  viewOnceOpened?: string;
+  /** View-once: the caption. Never in `text`, previews, notifications or search; only the one-time viewer shows it. Not sent to the UI. */
+  viewOnceCaption?: string;
   reactions?: Reaction[];
   editedAt?: string;
   deleted?: boolean;
@@ -209,6 +220,42 @@ export interface Message {
   /** Not a real message: a timeline marker (account linked / signed out / unlinked), added by the Hub when reading history. */
   system?: { kind: "linked" | "unlinked" | "signed-out" | "info" };  // "info": a notice from the network (joined, renamed, timer changed...)
 }
+
+export type ViewOnceKind = "image" | "video" | "voice";
+/** The kind of a view-once message from its media (undefined when there is none to tell). */
+export function viewOnceKindOf(atts: Attachment[] | undefined): ViewOnceKind | undefined {
+  const k = atts?.[0]?.kind;
+  return k === "image" || k === "sticker" ? "image" : k === "video" ? "video" : k === "voice" || k === "audio" ? "voice" : undefined;
+}
+/** "View once photo" / "View once video" / "View once voice message" / "View once media". */
+export function viewOnceLabel(kind: ViewOnceKind | undefined): string {
+  return "View once " + (kind === "image" ? "photo" : kind === "video" ? "video" : kind === "voice" ? "voice message" : "media");
+}
+/** Stand-in texts that older versions and the backup imports put into view-once messages. */
+const VIEW_ONCE_PLACEHOLDER = /^\[View-once media - open it in \w+ on your phone\]$/;
+/**
+ * What a view-once message may hold, applied wherever one is stored, merged or patched (idempotent; other messages come back unchanged):
+ *  - its text is the caption: it moves to `viewOnceCaption` (old stand-in texts are dropped), so nothing generic shows it;
+ *  - attachments carry no inline preview (thumbnail, waveform): the media is only seen in the viewer;
+ *  - once opened, deleted, or when it is my own (the sender cannot open it either), the media references and the caption are gone.
+ */
+export function viewOnceSafe<T extends Message>(m: T): T {
+  if (!m.viewOnce) return m;
+  const out: T = { ...m };
+  const kind = m.viewOnceKind ?? viewOnceKindOf(m.attachments);
+  if (kind) out.viewOnceKind = kind;
+  if (out.text) { if (!VIEW_ONCE_PLACEHOLDER.test(out.text) && !out.viewOnceCaption) out.viewOnceCaption = out.text; out.text = ""; }
+  if (m.viewOnceOpened || m.fromMe || m.deleted) { delete out.attachments; delete out.viewOnceCaption; }
+  else if (out.attachments) out.attachments = out.attachments.map(({ thumbnailDataUrl: _t, waveform: _w, ...a }) => a);
+  return out;
+}
+/** A view-once message as the UI gets it: safe, and without the caption (the viewer receives it from "openViewOnce"). */
+export function viewOnceForUi<T extends Message>(m: T): T {
+  if (!m.viewOnce) return m;
+  const out = viewOnceSafe(m); delete out.viewOnceCaption; return out;
+}
+/** It can be opened here right now: unopened, someone else's, and the network handed the media to this device. */
+export const viewOnceOpenable = (m: Message): boolean => !!m.viewOnce && !m.viewOnceOpened && !m.fromMe && !m.deleted && !!m.attachments?.length;
 
 export interface Account {
   id: string; provider: string; label: string; state: AccountState;

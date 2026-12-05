@@ -7,6 +7,7 @@
     "dev": "vite",
     "build": "tsc && vite build",
     "typecheck": "tsc",
+    "test": "tsx --test src/*.test.ts",
     "preview": "vite preview",
     "e2e": "deno run -A e2e/run.ts"
   },

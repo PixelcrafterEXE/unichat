@@ -263,18 +263,20 @@ export default [
   // ------------------------------------------------------------------ loading source + timeout fallback
   test("loading a chat names where it loads from (device / phone / service)", async (t) => {
     await t.open(); await t.ev(`window.__mockSlowHistory = 4000; window.__mockRelay('mx-1','relay','MSLaptop')`);
-    const line = `document.querySelector('[data-load-line]')?.textContent`;
+    // these chats have saved messages, so they show them at once (#94); where it loads from is the tooltip of the indicator at the bottom
+    const line = `document.querySelector('[data-refreshing]')?.title`;
     await t.openChat("mx-1:@anna:matrix.org");
     await t.waitFor(`${line}==='Loading from MSLaptop…'`, { desc: "relayed account: device named" });
     await t.openChat("wa-1:ben");
     await t.waitFor(`${line}==='Asking your phone via WhatsApp…'`, { desc: "phone-linked provider" });
     await t.openChat("ig-1:alice");
     await t.waitFor(`${line}==='Asking Instagram…'`, { desc: "other provider" });
-    await t.ok("a spinner is shown while it waits", `!!document.querySelector('.loading .spinner')`);
+    await t.ok("a small spinner at the bottom while it waits, over saved messages", `!!document.querySelector('[data-refreshing] .spinner') && document.querySelectorAll('.messages .msg').length>0`);
   }),
 
   test("a relayed account whose device is offline does not spin: saved messages and the reason, at once", async (t) => {
     await t.open(); await t.ev(`window.__mockSlowHistory = 20000; window.__mockRelay('mx-1','offline','MSLaptop')`);
+    await t.sleep(400); // the account event reaches the app first (it decides where the chat loads from when it is opened)
     await t.openChat("mx-1:@anna:matrix.org");
     await t.waitFor(`document.querySelector('[data-load-note]')?.textContent.includes('MSLaptop is offline. Showing what is saved on this device.')`, { desc: "offline note, no 20 s wait" });
     await t.ok("messages are shown", `document.querySelectorAll('.messages .msg').length>0`);
@@ -288,6 +290,16 @@ export default [
     await t.waitFor(`document.querySelectorAll('.messages .msg').length>0`, { desc: "messages from the local archive", timeout: 2500 });
     t.check("painted before the messenger answered", Date.now() - t0 < 3000);
     await t.ok("no spinner over them", `!document.querySelector('.messages .loading .spinner')`);
+  }),
+
+  test("the app reconnects to its backend (back in the foreground): the open chat keeps its messages and shows the check-for-newer indicator", async (t) => {
+    await t.open(); await t.openChat("wa-1:ben"); await t.waitFor(`document.querySelectorAll('.messages .msg').length>0`, { desc: "messages" });
+    await t.ev(`window.__mockSlowHistory = 3000; globalThis.__mockEmit("core-connection", { state: "up" })`);
+    await t.waitSel("[data-refreshing]", undefined, { timeout: 1500 });
+    await t.ok("messages stay, no loading screen", `document.querySelectorAll('.messages .msg').length>0 && !document.querySelector('.messages .loading')`);
+    await t.waitGone(`document.querySelector('[data-refreshing]')`, { timeout: 6000 });
+    await t.ok("still there after the answer", `document.querySelectorAll('.messages .msg').length>0`);
+    await t.ev(`window.__mockSlowHistory = 0`);
   }),
 
   test("no answer within the timeout: archived messages + note with Retry; the late answer clears the note", async (t) => {

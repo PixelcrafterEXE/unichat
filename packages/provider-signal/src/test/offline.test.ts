@@ -423,7 +423,7 @@ test("rich content: mentions, durations, stickers, view-once, previews, story, g
     assert.equal(m.text, "Sticker \u{1F600}"); assert.equal(m.attachments![0]!.kind, "sticker"); assert.ok(bob.data.attachments[m.attachments![0]!.id]);
     await send({ isViewOnce: true, attachments: [ptr] }, 3);
     m = msgs().at(-1)!;
-    assert.match(m.text, /View-once/); assert.equal(m.attachments!.length, 1); assert.equal(bob.data.attachments[m.attachments![0]!.id], undefined);
+    assert.equal(m.viewOnce, true); assert.equal(m.text, ""); assert.equal(m.attachments!.length, 1); assert.equal(bob.data.attachments[m.attachments![0]!.id]!.viewOnce, true);
     await send({ body: "look https://x.test", preview: [{ url: "https://x.test", title: "X", description: "desc" }] }, 4);
     m = msgs().at(-1)!;
     assert.equal(m.text, "look https://x.test"); assert.deepEqual(m.card, { kind: "link", title: "X", body: "desc", url: "https://x.test" });
