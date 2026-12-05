@@ -3,6 +3,7 @@
 //   <VerifyHost/>      mounted once in App: incoming-request toast + the emoji dialog + the set-up / recovery-key dialogs
 //   <AccountVerify/>   status row + buttons on the account card         <PersonVerify/>  status + "Verify <name>" in a contact panel
 //   verifyUi.verify / setup / recover   open the dialogs from anywhere
+import { coalesce } from "./coalesce";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AlertTriangle, Copy, Info, KeyRound, Laptop, Loader2, Shield, ShieldAlert, ShieldCheck, ShieldQuestion, UserCheck } from "lucide-react";
 import type { VerificationAction, VerificationDevice, VerificationState, VerificationStatus } from "../../../packages/core/src/provider";
@@ -19,7 +20,7 @@ export const verifyUi = {
   setup: (accountId: string) => fire("flow", { kind: "setup", accountId } satisfies Flow),
   recover: (accountId: string) => fire("flow", { kind: "recover", accountId } satisfies Flow),
 };
-const useChanged = (f: () => void) => { useEffect(() => { const h = () => f(); bus.addEventListener("changed", h); return () => bus.removeEventListener("changed", h); }, [f]); };
+const useChanged = (f: () => void) => { useEffect(() => { const h = coalesce(f, 1500); bus.addEventListener("changed", h); return () => bus.removeEventListener("changed", h); }, [f]); }; // "changed" follows every account event: one reload at a time
 
 const msg = (e: any) => String(e?.message ?? e);
 

@@ -1,5 +1,6 @@
 // WhatsApp provider via Baileys 6.x (WhatsApp-Web multi-device protocol). See README.md for design + limits.
 // Unofficial: accounts can be banned and the protocol can break. Never log message text, keys or phone numbers.
+import { TtlCache } from "./ttlcache.js";
 import { fetchFile, rescue, type Fetcher } from "./mediacheck.js";
 import { mkdirSync, rmSync, appendFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -392,7 +393,9 @@ class WhatsAppConnector implements Connector {
     const sock = makeWASocket({
       auth: { creds: state.creds, // the cache INSIDE the aliasing (#117): on top, a session read as "<lid>.<dev>" and as "<pn>.<dev>" were two cached copies of one
       // stored record, each write overwrote the other's ratchet, and messages on the other session failed ("No matching sessions found")
-      keys: aliasSessions(makeCacheableSignalKeyStore(state.keys, silent), () => userMap({ lidToPn: this.store.data.lidToPn, own: { pn: this.selfPn, lid: this.selfLid } })) },
+      keys: aliasSessions(makeCacheableSignalKeyStore(state.keys, silent, new TtlCache(5 * 60_000)), () => userMap({ lidToPn: this.store.data.lidToPn, own: { pn: this.selfPn, lid: this.selfLid } })) },
+      // Baileys' own caches are node-cache instances that size every stored value for statistics (see ttlcache.ts): ours keep none
+      userDevicesCache: new TtlCache(5 * 60_000), msgRetryCounterCache: new TtlCache(60 * 60_000), callOfferCache: new TtlCache(5 * 60_000), placeholderResendCache: new TtlCache(60 * 60_000),
       ...(version ? { version } : {}),
       // Name shown on the phone's "Linked devices" is browser[0]; browser[1] is the platform type ("Desktop" -> DESKTOP).
       browser: ["UniChat", "Desktop", "1.0.0"],

@@ -2,7 +2,8 @@
 //   1 accounts (checklist) -> 2 device (or "Add a device" on the spot) -> ONE confirm on both devices -> per-account progress -> result.
 // The file-based hand-over is still available under "Use a file instead" (BackupPanel), for devices that cannot reach each other.
 // Backend: syncMoveStart / syncMoveRespond / syncMoveCancel + the `moves` list of syncStatus (packages/sync/src/move.ts).
-import { useCallback, useEffect, useRef, useState } from "react";
+import { coalesce } from "./coalesce";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ProviderIcon, copyText, core } from "./util";
 import { providerName } from "./MoveLogin";
 import { Confirm, Pairing } from "./SyncPanel";
@@ -26,7 +27,8 @@ export const groupOf = (moves: Move[], m: Move) => (m.batch ? moves.filter((x) =
 /** Sync status + the move list, kept fresh by the backend's events. */
 export function useSyncStatus(): [any, () => void] {
   const [st, setSt] = useState<any>(null);
-  const load = useCallback(() => { core.call("syncStatus").then(setSt, () => setSt((s: any) => s ?? { enabled: false, devices: [], accounts: [], moves: [] })); }, []);
+  // one call at a time: sync-progress events come many times a second while devices sync, and each syncStatus is real work on a phone
+  const load = useMemo(() => coalesce(() => core.call("syncStatus").then(setSt, () => setSt((s: any) => s ?? { enabled: false, devices: [], accounts: [], moves: [] })), 1500), []);
   useEffect(() => {
     load(); const off = core.on((ev: string, d: any) => { if (ev === "sync-devices" && d?.devices) setSt(d); else if (ev === "sync-progress") load(); });
     const t = setInterval(load, 5000); return () => { off(); clearInterval(t); };
