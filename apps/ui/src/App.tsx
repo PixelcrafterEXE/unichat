@@ -301,7 +301,10 @@ export default function App() {
         setChats((cs) => cs.map((c) => ((c.id === gid || c.id === cid) && c.kind === "dm" && (c.online !== d.online || c.lastSeen !== d.lastSeen) ? { ...c, online: d.online, lastSeen: d.lastSeen } : c)));
       }
       if (ev === "history-updated") { if (openRef.current === k) loadChat(k, true); else setMsgs((m) => { const n = { ...m }; delete n[k]; return n; }); } // other chats: drop the stale copy, it reloads when opened
-      if (ev === "core-connection") { setConn(d.state); if (d.state === "up") { setError((e) => (e && /Connection to the backend was lost|Not connected to the backend|cannot reach the backend/i.test(e) ? undefined : e)); refreshSoon(); setMsgs({}); if (openRef.current) loadChat(openRef.current, true); } } // events were missed while disconnected: forget every cached chat
+      if (ev === "core-connection") { setConn(d.state); if (d.state === "up") { setError((e) => (e && /Connection to the backend was lost|Not connected to the backend|cannot reach the backend/i.test(e) ? undefined : e)); refreshSoon();
+        // events were missed while disconnected: forget every cached chat, except what the open chat shows (it is reloaded with the check-for-newer
+        // indicator; wiping it put "Asking your phone…" over messages that were on screen, each time the app came back to the foreground)
+        const o = openRef.current; setMsgs((m) => (o && m[o] ? { [o]: m[o] } : {})); setHist((h) => (o && h[o] ? { [o]: h[o] } : {})); if (o) loadChat(o, true, true); } }
       if (ev === "chat-resolved") { // a provisional chat (startChat before the first message) became the real chat: keep the typed conversation under the new id
         resolvedRef.current.set(d.from, d.to);
         setMsgs((m) => { if (!m[d.from]) return m; const { [d.from]: old, ...rest } = m; return { ...rest, [d.to]: (old ?? []).map((x) => ({ ...x, chatId: d.to })).reduce((l: Message[], x) => upsert(l, x), rest[d.to] ?? []) }; });
@@ -507,7 +510,8 @@ export default function App() {
   /** Load a chat's newest page, with a visible loading / error state (the Hub may have to ask the provider). */
   const loadSeq = useRef<Record<string, number>>({});
   const sourceFor = (id: string) => { const c = chats.find((x) => x.id === id); return c ? sourceOf(c, chats, accounts, providers) : undefined; };
-  const loadChat = (id: string, quiet = false) => {
+  /** quiet: no loading screen (a reload of a chat that is shown); refresh: still show the small "checking for newer messages" indicator at the bottom */
+  const loadChat = (id: string, quiet = false, refresh = false) => {
     const mine = (loadSeq.current[id] = (loadSeq.current[id] ?? 0) + 1), live = () => loadSeq.current[id] === mine;
     const src = sourceFor(id);
     let settled = false;
@@ -519,11 +523,12 @@ export default function App() {
     };
     const local = () => core.call("history", { chatId: id, limit: 100, local: true });
     if (!quiet) { setHist((h) => ({ ...h, [id]: { status: "loading", since: Date.now() } })); setLoadNote((n) => { const x = { ...n }; delete x[id]; return x; }); }
+    else if (refresh) setHist((h) => ({ ...h, [id]: { status: "loading", since: Date.now() } }));
     // the device that holds this account is off: nothing will answer, so read what is saved here at once
     if (src?.kind === "offline") return local().then((h: Message[]) => live() && apply(h, offlineLine(src)), (e) => setHist((s) => ({ ...s, [id]: { status: "error", since: Date.now(), error: e?.message ?? String(e) } })));
     // First paint from the local archive. A chat opened from a notification must show that message at once; waiting for the
     // messenger's own answer left the chat looking empty for as long as it took (issue #94). The answer replaces this when it comes.
-    if (!quiet) local().then((h: Message[]) => { if (live() && !settled && h?.length) setMsgs((m) => (m[id] ? m : { ...m, [id]: h })); }, () => {});
+    local().then((h: Message[]) => { if (live() && !settled && h?.length) setMsgs((m) => (m[id] ? m : { ...m, [id]: h })); }, () => {}); // also for a quiet reload: its chat may have been dropped meanwhile
     let timedOut = false;
     const timer = setTimeout(() => { // no answer in time: show the archive, keep waiting in the background
       timedOut = true; if (!live()) return;
