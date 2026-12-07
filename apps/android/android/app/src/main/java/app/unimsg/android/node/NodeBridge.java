@@ -181,7 +181,7 @@ public final class NodeBridge {
                     pushToUi("{\"id\":" + id + ",\"result\":" + ShareIn.take() + "}");
                     return true;
                 }
-                case "$webLogin": { // {title,url,hosts,cookieUrl,cookies,needed}: sign in on a network's own page (user tap) -> {cookies,ua} | {canceled}
+                case "$webLogin": { // {title,url,hosts,cookieUrl,cookies,needed,storage?,anyHost?}: sign in on a network's own page (user tap) -> {cookies,storage?,ua} | {canceled}
                     final android.app.Activity act = MainActivity.onScreen();
                     final JSONObject wp = p;
                     if (act == null) { failToUi(id, "Open UniChat to sign in."); return true; }

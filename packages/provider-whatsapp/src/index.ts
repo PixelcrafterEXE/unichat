@@ -346,9 +346,22 @@ class WhatsAppConnector implements Connector {
     }
   }
 
-  async submitLogin(): Promise<void> {
-    throw new Error("WhatsApp links via QR code; there is no form login");
+  /** Link by phone number instead of the QR (`phone`: digits with country code): WhatsApp answers with a pairing code the user types into the phone. */
+  async submitLogin(_promptId: string, v: Record<string, string>): Promise<void> {
+    const phone = String(v.phone ?? "").replace(/[\s\-()./]/g, "").replace(/^\+/, "").replace(/^00/, "");
+    if (!/^[1-9]\d{6,14}$/.test(phone)) throw new Error("Enter the phone number with its country code, for example +49 151 23456789.");
+    const sock = this.sock;
+    if (!sock || !this.qrShown || this.auth?.creds.registered) throw new Error("WhatsApp is not ready for linking yet. Try again in a moment.");
+    let code: string;
+    try { code = await sock.requestPairingCode(phone); }
+    catch { throw new Error("WhatsApp did not hand out a pairing code. Check the number, or scan the QR code instead."); }
+    if (sock !== this.sock) throw new Error("The connection to WhatsApp was renewed meanwhile. Please try again.");
+    this.pairing = code; this.pairErr = undefined;
+    this.emit({ type: "login", data: { accountId: this.accountId, promptId: PROMPT_ID, kind: "qr", payload: "", code, hint: "WhatsApp > Linked devices > Link a device > Link with phone number instead" } });
   }
+  private qrShown = false; // the socket waits for a link: only then can a pairing code be asked for
+  private pairing?: string; // the pairing code shown; while it is, QR refreshes are not shown over it
+  private pairErr?: string;
 
   private wipe() {
     this.store.discard();
@@ -426,13 +439,15 @@ class WhatsAppConnector implements Connector {
     sock.ev.on("connection.update", this.guard("connection", (u) => {
       if (sock !== this.sock) return;
       if (u.qr || u.isNewLogin) { this.store.data.linkedAt = Date.now(); this.store.touch(); }
+      if (u.isNewLogin) this.pairing = undefined;
       if (u.qr) {
-        this.emit({ type: "login", data: { accountId: this.accountId, promptId: PROMPT_ID, kind: "qr", payload: u.qr, hint: "WhatsApp > Linked devices > Link a device" } });
+        this.qrShown = true;
+        if (!this.pairing) this.emit({ type: "login", data: { accountId: this.accountId, promptId: PROMPT_ID, kind: "qr", payload: u.qr, hint: "WhatsApp > Linked devices > Link a device", phone: true, ...(this.pairErr ? { error: this.pairErr } : {}) } });
         this.acct("needs-login");
       }
       if (u.connection === "open") {
         if (version && this.store.data.waVersion?.join(".") !== version.join(".")) { this.store.data.waVersion = [...version] as [number, number, number]; this.store.touch(); } // it connects: the fallback for when the sources can't be read
-        this.attempt = 0; this.opened = true;
+        this.attempt = 0; this.opened = true; this.pairErr = undefined; this.pairing = undefined;
         this.presenceSubscribed.clear(); // WhatsApp forgets subscriptions with the connection
         this.resendSent = 0; this.resendDone = 0; // the resend circuit breaker starts over with each connection
         this.giveUpOld(); // before the queue is kicked: what is too old is not asked for again
@@ -453,6 +468,14 @@ class WhatsAppConnector implements Connector {
     this.sock = undefined;
     try { sock.end(undefined); } catch { /* ignore */ }
     const code = statusCodeOf(error);
+    this.qrShown = false;
+    if (this.pairing && code !== DisconnectReason.restartRequired) {
+      // the code was not entered in time (or was refused): the half-made link (Baileys keeps the number as `me`) would make the next connect a
+      // login of an unlinked device, so start over with a fresh QR
+      this.pairing = undefined; this.pairErr = "The pairing code expired. Scan the QR code, or ask for a new code.";
+      this.wipe(); this.acct("needs-login"); this.scheduleReconnect(1000, true);
+      return;
+    }
     if (this.loggingOut && code === DisconnectReason.loggedOut) { this.remoteGone = true; return; } // device already removed remotely
     switch (code) {
       case DisconnectReason.loggedOut: // credentials revoked (unlinked on phone)

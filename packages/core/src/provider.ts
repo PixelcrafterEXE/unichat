@@ -124,14 +124,18 @@ export const NO_CAPABILITIES: Capabilities = {
  *   connector emits account state "connected" when done, which closes the prompt.
  */
 export type LoginPrompt =
-  | { accountId: string; promptId: string; kind: "qr"; payload: string; hint?: string }     // render payload as QR
+  /** render payload as QR. `phone`: the network can also link by phone number instead: the UI offers it and answers submitLogin(promptId, {phone}) (digits with
+   *  country code); the connector then sends the same prompt with `code`, the pairing code to type into the phone, shown instead of the QR. */
+  | { accountId: string; promptId: string; kind: "qr"; payload: string; hint?: string; phone?: boolean; code?: string; error?: string }
   | { accountId: string; promptId: string; kind: "link"; payload: string; hint?: string }   // open/show URL
   // A human-check the provider needs solved while the account is already connected (e.g. Discord hCaptcha). The UI renders the widget and answers
   // submitLogin(promptId, {token}); an empty token = cancelled. The prompt is dropped by the hub after the answer or when `expiresAt` (epoch ms) passes.
   | { accountId: string; promptId: string; kind: "captcha"; service: "hcaptcha"; sitekey: string; rqdata?: string; title: string; hint?: string; link?: { href: string; label: string }; expiresAt?: number }
   /** Sign in on the network's own web page: the desktop app / phone opens `url` in a window of its own (only `hosts` may load there as pages) and, once the cookies
-   *  `needed` exist for `cookieUrl`, answers submitLogin(promptId, {cookies: JSON of `cookies`, ua, consent}). A browser tab can only offer to paste them. */
-  | { accountId: string; promptId: string; kind: "web"; title: string; url: string; hosts: string[]; cookieUrl: string; cookies: string[]; needed: string[]; consent?: string; error?: string; warning?: LoginWarning }
+   *  `needed` exist for `cookieUrl`, answers submitLogin(promptId, {cookies: JSON of `cookies`, ua, consent}). A browser tab can only offer to paste them.
+   *  `storage`: also read these localStorage keys of `cookieUrl`'s page (they count for `needed` too) and send them as `storage` (JSON). `anyHost`: pages of any https
+   *  host may load (single sign-on through the organisation's own identity provider); the session is still read from `cookieUrl` only. */
+  | { accountId: string; promptId: string; kind: "web"; title: string; url: string; hosts: string[]; cookieUrl: string; cookies: string[]; needed: string[]; storage?: string[]; anyHost?: boolean; consent?: string; error?: string; warning?: LoginWarning }
   | { accountId: string; promptId: string; kind: "form"; title: string; fields: LoginField[]; error?: string; warning?: LoginWarning };
 export interface LoginField {
   name: string; label: string; type: "text" | "password" | "phone" | "code" | "checkbox" | "select" | "file"; placeholder?: string;

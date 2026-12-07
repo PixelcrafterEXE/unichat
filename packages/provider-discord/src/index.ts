@@ -122,8 +122,9 @@ class DiscordConnector implements Connector {
       fields: [
         { name: "mode", label: "Login mode", type: "select", value: "bot", options: [
           { value: "bot", label: "Bot (official, allowed; sees only the servers you invite it to)" },
-          { value: "user", label: "My own account (against Discord's rules; sees your servers and DMs)" }] },
-        { name: "token", label: "Token", type: "password", help: [
+          { value: "browser", label: "My own account, sign in in a browser window (against Discord's rules; sees your servers and DMs)" },
+          { value: "user", label: "My own account, paste its token (against Discord's rules; sees your servers and DMs)" }] },
+        { name: "token", label: "Token (not needed for the browser window)", type: "password", help: [
           { title: "How do I get a BOT token?", steps: [
             "Open the Discord Developer Portal and click New Application, give it a name.",
             "Open the Bot tab, click Reset Token and copy the token (you only see it once).",
@@ -165,13 +166,32 @@ class DiscordConnector implements Connector {
     const cap = this.captchas.get(promptId);
     if (cap) { cap((v.token ?? "").trim() || undefined); return; }
     if (promptId.startsWith("captcha-")) return; // late answer after the wait ended: nothing to do
+    if (promptId.startsWith("web-")) {
+      // the sign-in window read Discord's own page's session (localStorage "token", a JSON string)
+      if (!isConsent(v.consent)) throw new Error("Please tick the box to confirm you understand the risks.");
+      let st: Record<string, unknown> = {}; try { const j = JSON.parse(String(v.storage ?? "{}")); if (j && typeof j === "object") st = j; } catch { /* below */ }
+      let t = typeof st.token === "string" ? st.token : String(v.token ?? v.cookies ?? "");
+      try { const j = JSON.parse(t); if (typeof j === "string") t = j; } catch { /* a bare token */ }
+      t = t.trim().replace(/^["']|["']$/g, "");
+      if (!t || /[\s{}]/.test(t)) throw new Error("That is not a signed-in Discord session. Finish signing in on Discord's page first.");
+      return this.useToken("user", t);
+    }
     const mode = (v.mode ?? "").trim().toLowerCase();
-    if (mode !== "bot" && mode !== "user") throw new Error('Type "bot" (official bot token) or "user" (your own account token) in the mode field.');
-    let token = (v.token ?? "").trim().replace(/^["']|["']$/g, "").replace(/^Bot\s+/i, "");
+    if (mode !== "bot" && mode !== "user" && mode !== "browser") throw new Error('Choose "Bot" or "My own account" as the login mode.');
+    if (mode !== "bot" && !isConsent(v.confirm))
+      throw new Error("Signing in with your own account violates Discord's Terms of Service and can get the account terminated. To continue anyway, tick the confirmation box.");
+    if (mode === "browser") { this.promptWeb(); return; }
+    const token = (v.token ?? "").trim().replace(/^["']|["']$/g, "").replace(/^Bot\s+/i, "");
     if (!token) throw new Error("Paste the token.");
     if (/\s/.test(token)) throw new Error("A Discord token has no spaces; check what you pasted.");
-    if (mode === "user" && !isConsent(v.confirm))
-      throw new Error("User-token mode violates Discord's Terms of Service and can get the account terminated. To continue anyway, tick the confirmation box.");
+    return this.useToken(mode, token);
+  }
+  private promptWeb(error?: string) {
+    this.emit({ type: "login", data: { accountId: this.accountId, promptId: `web-${++this.promptN}`, kind: "web", title: "Sign in to Discord", url: "https://discord.com/login", hosts: ["discord.com"],
+      cookieUrl: "https://discord.com/", cookies: [], needed: ["token"], storage: ["token"], warning: { severity: "danger", text: WARNING },
+      consent: "I understand that this violates Discord's Terms of Service and can get the account terminated", ...(error ? { error } : {}) } });
+  }
+  private async useToken(mode: "bot" | "user", token: string): Promise<void> {
     const identity = mode === "user" ? loadIdentity(this.dataDir, newIdentity, false) : undefined;
     const probe = new Api({ base: endpoint("UNIMSG_DISCORD_BASE", DEFAULT_BASE), token, mode, identity, paceMs: 0 });
     let me: DcUser;

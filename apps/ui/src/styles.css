@@ -137,6 +137,7 @@ main { display: flex; flex-direction: column; min-width: 0; min-height: 0; posit
 .modal label { display: block; font-size: 12px; color: var(--muted); text-transform: uppercase; margin: 12px 0 4px; letter-spacing: .03em; }
 .modal input:not([type=checkbox]), .modal select, .settings input:not([type=checkbox]), .settings select { width: 100%; padding: 10px; border-radius: 4px; border: 0; background: var(--bg3); }
 .row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; } .qr { display: grid; place-items: center; margin: 8px 0; } .qr svg { background: #fff; border-radius: 8px; }
+.pairingcode { font: 600 32px/1.2 ui-monospace, monospace; letter-spacing: 4px; text-align: center; margin: 16px 0 8px; user-select: all; } [data-pairing] .linkbtn { margin-top: 10px; min-height: 44px; }
 .primary { margin-top: 16px; width: 100%; padding: 10px; border: 0; border-radius: 4px; background: var(--accent); color: #fff; font-weight: 600; text-align: center; text-decoration: none; display: block; } .primary:disabled { opacity: .4; cursor: default; } .primary.inline { width: auto; display: inline-block; padding: 8px 16px; }
 .secondary { background: var(--bg3); border: 0; border-radius: 4px; padding: 8px 12px; } .secondary:hover { background: var(--hover); } .secondary:disabled { opacity: .5; }
 .danger { background: none; border: 1px solid var(--danger); color: var(--danger); border-radius: 4px; padding: 8px 12px; } .danger:hover { background: var(--danger); color: #fff; }
