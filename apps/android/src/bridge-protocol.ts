@@ -46,7 +46,8 @@
 //                                  Result {ignoring:boolean,launched:boolean}
 //   $batteryExemptionState {}      -> {ignoring:boolean, keepAlive:boolean, notifyContent:string, sdk:number}
 //   $openFile {file:{name,mime,dataBase64}}  user tap: a temporary copy is opened with another app (ACTION_VIEW). Result {started:boolean, error?}
-//   $webLogin {title,url,hosts,cookieUrl,cookies,needed}  sign in on a network's own page in a window of its own. Async result {cookies:{...},ua} | {canceled:true}.
+//   $keepScreenOn {on}  keep the screen on while UniChat is open (a running move: a visible app is not held to the slow cores). -> {ok}
+//   $webLogin {title,url,hosts,cookieUrl,cookies,needed,storage?,anyHost?}  sign in on a network's own page in a window of its own. Async result {cookies:{...},storage?:{...},ua} | {canceled:true}.
 //   $takeShare {}                  what another app shared into UniChat, once: null | {text?, chatId? (a quick option was tapped), files:[{name,mime,dataBase64}], error?}.
 //                                  The native side announces it with {"ctl":"share-in"} (DOM event unimsg-share-in); it waits until the UI takes it.
 //   $notificationState {}          -> {granted:boolean, sdk:number}   (Android 13+ POST_NOTIFICATIONS)
@@ -77,7 +78,7 @@ export type Frame =
   | { ctl: "state"; accounts: number; sync?: boolean };
 
 /** Methods the native side answers itself for UI requests (kept in sync with NodeBridge.java). */
-export const NATIVE_ONLY_METHODS = ["$requestBatteryExemption", "$batteryExemptionState", "$restartBackend", "$notificationState", "$requestNotifications", "$openFile", "$takeShare", "$webLogin", "$backupLocate", "$backupCopy", "$backupCopyCancel", "$backupDiscard"] as const;
+export const NATIVE_ONLY_METHODS = ["$requestBatteryExemption", "$batteryExemptionState", "$restartBackend", "$notificationState", "$requestNotifications", "$openFile", "$takeShare", "$webLogin", "$keepScreenOn", "$backupLocate", "$backupCopy", "$backupCopyCancel", "$backupDiscard"] as const;
 
 export const encode = (f: Frame): string => JSON.stringify(f) + "\n";
 

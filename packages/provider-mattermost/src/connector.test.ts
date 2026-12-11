@@ -33,7 +33,7 @@ test("login: password, session persisted 0600, token only in Authorization", asy
     await waitFor(() => s.of("login").length > 0, 3000, "login prompt");
     assert.ok(s.ev.some((e) => e.type === "account" && e.data.state === "needs-login"));
     const p = s.of("login")[0];
-    assert.equal(p.kind, "form"); assert.deepEqual(p.fields.map((f: any) => f.name), ["server", "login_id", "password", "token"]);
+    assert.equal(p.kind, "form"); assert.deepEqual(p.fields.map((f: any) => f.name), ["server", "method", "login_id", "password", "token"]);
     assert.match(p.title, /MMAUTHTOKEN/); assert.match(p.title, /Personal Access Token/);
     await assert.rejects(s.conn.submitLogin(p.promptId, { server: s.fake.url, login_id: "me", password: "nope" }), /Wrong login name or password/);
     assert.ok(!existsSync(sess(s.dir)));
@@ -78,6 +78,22 @@ test("login: personal access token / MMAUTHTOKEN; bad token; SSO-only server", a
     await s.conn.submitLogin(id, { server: s.fake.url, token: "MMAUTHTOKEN=pat-good" });
     await waitFor(s.connected);
     assert.equal(JSON.parse(readFileSync(sess(s.dir), "utf8")).token, "pat-good");
+  } finally { await s.close(); }
+});
+
+test("login in a browser window: the form names the server, the window's MMAUTHTOKEN becomes the session (logged out on the server at sign-out)", async () => {
+  const s = await setup(factory, { noSession: true, fake: { ssoOnly: true } });
+  try {
+    await waitFor(() => s.of("login").length > 0);
+    const f = s.of("login")[0]; assert.equal(f.fields.find((x: any) => x.name === "method").value, "browser");
+    await s.conn.submitLogin(f.promptId, { server: s.fake.url, method: "browser" });
+    const w = s.of("login")[1];
+    assert.equal(w.kind, "web"); assert.equal(w.url, s.fake.url + "/login"); assert.equal(w.cookieUrl, s.fake.url + "/"); assert.equal(w.anyHost, true); assert.deepEqual(w.needed, ["MMAUTHTOKEN"]);
+    await assert.rejects(s.conn.submitLogin(w.promptId, { cookies: "{}" }), /not a signed-in Mattermost session/);
+    await assert.rejects(s.conn.submitLogin(w.promptId, { cookies: JSON.stringify({ MMAUTHTOKEN: "pat-bad-xyz" }) }), /did not accept this session/);
+    await s.conn.submitLogin(w.promptId, { cookies: JSON.stringify({ MMAUTHTOKEN: "pat-good", MMUSERID: "u1" }), ua: "UA", consent: "true" });
+    await waitFor(s.connected);
+    const saved = JSON.parse(readFileSync(sess(s.dir), "utf8")); assert.equal(saved.token, "pat-good"); assert.equal(saved.viaLogin, true);
   } finally { await s.close(); }
 });
 

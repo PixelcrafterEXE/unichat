@@ -181,11 +181,18 @@ public final class NodeBridge {
                     pushToUi("{\"id\":" + id + ",\"result\":" + ShareIn.take() + "}");
                     return true;
                 }
-                case "$webLogin": { // {title,url,hosts,cookieUrl,cookies,needed}: sign in on a network's own page (user tap) -> {cookies,ua} | {canceled}
+                case "$webLogin": { // {title,url,hosts,cookieUrl,cookies,needed,storage?,anyHost?}: sign in on a network's own page (user tap) -> {cookies,storage?,ua} | {canceled}
                     final android.app.Activity act = MainActivity.onScreen();
                     final JSONObject wp = p;
                     if (act == null) { failToUi(id, "Open UniChat to sign in."); return true; }
                     act.runOnUiThread(() -> { if (!WebLoginActivity.open(act, wp, r -> replyToUi(id, r))) failToUi(id, "A sign-in window is already open."); });
+                    return true;
+                }
+                case "$keepScreenOn": { // {on}: while a move runs and UniChat is open. A visible app runs on all cores; with the screen off Android keeps
+                    // the backend on the small, slow ones (cpuset "moderate"), which made a transfer crawl.
+                    final boolean on = p.optBoolean("on", false); final android.app.Activity act = MainActivity.onScreen();
+                    if (act != null) act.runOnUiThread(() -> { if (on) act.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); else act.getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); });
+                    replyToUi(id, new JSONObject().put("ok", act != null));
                     return true;
                 }
                 case "$notificationState":

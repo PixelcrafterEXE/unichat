@@ -5,7 +5,7 @@ settings:
   excludeLinksFromLockfile: false
 
 patchedDependencies:
-  '@whiskeysockets/baileys@6.7.24': daebc0947425fcfc5e56b7c7d42a9e53796b97247219bf00c05102c6b40fedaf
+  '@whiskeysockets/baileys@6.7.24': b138bff9159a4beb72e84559c17f3b7ab5f2072cdc9a60930ca7313f824527c8
 
 importers:
 
@@ -323,7 +323,7 @@ importers:
         version: link:../core
       '@whiskeysockets/baileys':
         specifier: 6.7.24
-        version: 6.7.24(patch_hash=daebc0947425fcfc5e56b7c7d42a9e53796b97247219bf00c05102c6b40fedaf)(debug@4.4.3(supports-color@7.2.0))(jimp@1.6.1(supports-color@7.2.0))(sharp@0.35.5(@types/node@22.20.5))(supports-color@7.2.0)
+        version: 6.7.24(patch_hash=b138bff9159a4beb72e84559c17f3b7ab5f2072cdc9a60930ca7313f824527c8)(debug@4.4.3(supports-color@7.2.0))(jimp@1.6.1(supports-color@7.2.0))(sharp@0.35.5(@types/node@22.20.5))(supports-color@7.2.0)
       jimp:
         specifier: 1.6.1
         version: 1.6.1(supports-color@7.2.0)
@@ -2426,9 +2426,9 @@ packages:
   lazy-val@1.0.5:
     resolution: {integrity: sha512-0/BnGCCfyUMkBpeDgWihanIAF9JmZhHBgUhEqzvf+adhNGLoP6TaiI5oF8oyb3I45P+PcnrqihSf01M0l0G5+Q==}
 
-  libsignal@https://codeload.github.com/whiskeysockets/libsignal-node/tar.gz/bcea72df9ec34d9d9140ab30619cf479c7c144c7:
-    resolution: {gitHosted: true, integrity: sha512-KmRMuAYSfd4upRD0xOgKbURxRXNE8X8NtgmkUOJFXOn9ESSCXguIZ7PJu8OBJIr7KGww41Vf/Pbgko+PgWQ55g==, tarball: https://codeload.github.com/whiskeysockets/libsignal-node/tar.gz/bcea72df9ec34d9d9140ab30619cf479c7c144c7}
-    version: 6.0.0
+  libsignal@https://codeload.github.com/whiskeysockets/libsignal-node/tar.gz/64345d0e30ca6adba46d76a90f9546270002fe7d:
+    resolution: {gitHosted: true, integrity: sha512-5JauDsCLX3/ez/2OrwD1PBpGN3Xoj9b5kB7sHiQXEQhzZKdH8Om5hW/uD8L53f3kqH+Go/nG2U+iX1HXW43zTw==, tarball: https://codeload.github.com/whiskeysockets/libsignal-node/tar.gz/64345d0e30ca6adba46d76a90f9546270002fe7d}
+    version: 6.0.1
 
   lodash@4.18.1:
     resolution: {integrity: sha512-dMInicTPVE8d1e5otfwmmjlxkZoUpiVLwyeTdUsi/Caj/gfzzblBcCE5sRHV/AsjuCmxWrte2TNGSYuCeCq+0Q==}
@@ -4522,13 +4522,13 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  '@whiskeysockets/baileys@6.7.24(patch_hash=daebc0947425fcfc5e56b7c7d42a9e53796b97247219bf00c05102c6b40fedaf)(debug@4.4.3(supports-color@7.2.0))(jimp@1.6.1(supports-color@7.2.0))(sharp@0.35.5(@types/node@22.20.5))(supports-color@7.2.0)':
+  '@whiskeysockets/baileys@6.7.24(patch_hash=b138bff9159a4beb72e84559c17f3b7ab5f2072cdc9a60930ca7313f824527c8)(debug@4.4.3(supports-color@7.2.0))(jimp@1.6.1(supports-color@7.2.0))(sharp@0.35.5(@types/node@22.20.5))(supports-color@7.2.0)':
     dependencies:
       '@cacheable/node-cache': 1.7.6
       '@hapi/boom': 9.1.4
       async-mutex: 0.5.0
       axios: 1.21.0(debug@4.4.3(supports-color@7.2.0))(supports-color@7.2.0)
-      libsignal: https://codeload.github.com/whiskeysockets/libsignal-node/tar.gz/bcea72df9ec34d9d9140ab30619cf479c7c144c7
+      libsignal: https://codeload.github.com/whiskeysockets/libsignal-node/tar.gz/64345d0e30ca6adba46d76a90f9546270002fe7d
       music-metadata: 11.16.1(supports-color@7.2.0)
       pino: 9.14.0
       protobufjs: 7.6.6
@@ -5715,7 +5715,7 @@ snapshots:
 
   lazy-val@1.0.5: {}
 
-  libsignal@https://codeload.github.com/whiskeysockets/libsignal-node/tar.gz/bcea72df9ec34d9d9140ab30619cf479c7c144c7:
+  libsignal@https://codeload.github.com/whiskeysockets/libsignal-node/tar.gz/64345d0e30ca6adba46d76a90f9546270002fe7d:
     dependencies:
       curve25519-js: 0.0.4
       protobufjs: 7.6.6

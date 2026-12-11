@@ -113,10 +113,10 @@ test("cancel by either side in the middle of the transfer rolls the target back"
   }
 });
 
-test("disconnect at each step (prepare, transfer, commit sent, answer lost): exactly one owner each time, and the lost answer is resolved on reconnect", async () => {
+test("disconnect at each step (prepare, transfer, commit sent, answer lost): exactly one owner each time, a transfer resumes, and the lost answer is resolved on reconnect", async () => {
   const scenarios: { name: string; on: "A" | "B"; at: { dir: "send" | "recv"; t: string; nth?: number }; winner: "A" | "B" }[] = [
     { name: "prepare", on: "B", at: { dir: "recv", t: "mv-prepare" }, winner: "A" },
-    { name: "transfer", on: "B", at: { dir: "recv", t: "mv-chunk", nth: 2 }, winner: "A" },
+    { name: "transfer (resumes after the reconnect)", on: "B", at: { dir: "recv", t: "mv-chunk", nth: 2 }, winner: "B" },
     { name: "commit", on: "A", at: { dir: "send", t: "mv-commit" }, winner: "A" },
     { name: "answer (done) lost", on: "B", at: { dir: "send", t: "mv-done" }, winner: "B" },
     { name: "ack path: target answered, connection dies on the source's wipe", on: "A", at: { dir: "send", t: "mv-ack" }, winner: "B" },
@@ -146,17 +146,17 @@ test("disconnect at each step (prepare, transfer, commit sent, answer lost): exa
   }
 });
 
-test("lost ACK: the target committed, the source sees nothing for a while (both briefly live), then learns the result by asking and wipes exactly once", async () => {
+test("lost ACK: the target committed, the source sees nothing for a while (stopped for the hand-over, not wiped), then learns the result by asking and wipes exactly once", async () => {
   let drop = true;
   const A = await dev("A", true, { commitMs: 3000 }), B = await dev("B", false, { hook: (e) => (e.dir === "send" && (e.t === "mv-done" || e.t === "mv-state") && drop ? "drop" : undefined) });
   await pair2(A, B);
   const tid = await ok(A, B);
   await until(() => byTid(B, tid)?.state === "owned", "the target is the durable owner");
-  assert.equal(byTid(A, tid).state, "committing", "the source does not know yet"); assert.ok(hasFiles(A) && A.live() && B.live(), "both are live for a moment; the source did NOT wipe on its own");
+  assert.equal(byTid(A, tid).state, "committing", "the source does not know yet"); assert.ok(hasFiles(A) && !A.live() && B.live(), "the source stopped the account for the hand-over but did NOT wipe on its own");
   drop = false; // the network is back: the source asks (timer) and gets the binding answer
   await until(() => byTid(A, tid)?.state === "done", "resolved by the query", 20_000);
-  await settledOne("lost ack", A, B); assert.ok(!hasFiles(A) && hasFiles(B)); assert.equal(A.ctl.stopped, 1, "stopped exactly once");
-  await new Promise((r) => setTimeout(r, 800)); assert.equal(A.ctl.stopped, 1, "never wiped twice");
+  await settledOne("lost ack", A, B); assert.ok(!hasFiles(A) && hasFiles(B)); assert.equal(A.ctl.stopped, 1, "stopped exactly once (for the hand-over)");
+  await new Promise((r) => setTimeout(r, 800)); assert.equal(A.ctl.stopped, 1, "never wiped twice"); assert.equal(A.ctl.started, 1, "never started again");
 });
 
 test("a tampered chunk (bad checksum) stops the move: the target installs nothing, the source stays the owner", async () => {
@@ -174,7 +174,7 @@ test("the target cannot start the account: the move is rolled back, the source k
   B.ctl.failStart = true;
   const tid = await ok(A, B);
   await until(() => byTid(A, tid)?.phase === "failed" && byTid(B, tid)?.phase === "failed", "both end");
-  assert.match(byTid(A, tid).error, /refused/); assert.ok(A.live() && hasFiles(A) && A.ctl.stopped === 0, "the source never stopped");
+  assert.match(byTid(A, tid).error, /refused/); await until(() => A.live(), "the source runs the account again"); assert.ok(hasFiles(A) && A.ctl.stopped === 1, "stopped only for the hand-over, then started again");
   assert.ok(!B.live() && !hasFiles(B), "target rolled back: no files"); assert.equal(B.store.listAccounts().find((a) => a.id === ACC)?.status, "archived", "target is back to its read-only archive");
   assert.deepEqual(leaks(B.dir), []); await settledOne("start failed", A, B);
   // and it works afterwards with a fresh transfer id
@@ -250,10 +250,11 @@ test("an account that is already signed in on the target is refused before the t
 // ---------------------------------------------------------------- history copies (mirrors), relayed copies, several accounts at once
 const liveOf = (n: Dev, id: string) => (n.ctl.by[id]?.s ?? 0) > (n.ctl.by[id]?.t ?? 0);
 const chat = (id: string) => id + ":c1";
-async function devM(name: string, ids: string[] | null, move: MoveOptions = {}, files: Record<string, Buffer> = {}): Promise<Dev> {
-  const ctl: Ctl = { started: 0, stopped: 0, loggedOut: 0, failStart: false, failIds: new Set(), by: {} }, dir = tmp(name);
+/** `again`: the same device once more (its folder and key; an sqlite store so its data survives), e.g. after a restart */
+async function devM(name: string, ids: string[] | null, move: MoveOptions = {}, files: Record<string, Buffer> = {}, again?: { dir?: string; key?: Uint8Array; sqlite?: boolean }): Promise<Dev> {
+  const ctl: Ctl = { started: 0, stopped: 0, loggedOut: 0, failStart: false, failIds: new Set(), by: {} }, dir = again?.dir ?? tmp(name);
   for (const id of ids ?? []) { const f = join(dir, "accounts", id, "auth", "creds.json"); mkdirSync(join(f, ".."), { recursive: true }); writeFileSync(f, JSON.stringify({ k: SECRET + id })); for (const [rel, d] of Object.entries(files)) { mkdirSync(join(dir, "accounts", id, rel, ".."), { recursive: true }); writeFileSync(join(dir, "accounts", id, rel), d); } }
-  const n = await node(name, "memory", dir, ids ? (s) => { for (const id of ids) { s.putAccount({ id, provider: "signal", label: "Acct " + id.slice(-2), status: "active" }); s.putMessages([{ id: "m1", chatId: chat(id), sender: "Bob", senderId: "bob", text: "hello " + id, time: "2026-01-01T00:00:00Z", fromMe: false }]); } } : undefined, undefined,
+  const n = await node(name, again?.sqlite ? "sqlite" : "memory", dir, ids ? (s) => { for (const id of ids) { s.putAccount({ id, provider: "signal", label: "Acct " + id.slice(-2), status: "active" }); s.putMessages([{ id: "m1", chatId: chat(id), sender: "Bob", senderId: "bob", text: "hello " + id, time: "2026-01-01T00:00:00Z", fromMe: false }]); } } : undefined, again?.key,
     { factories: [mkProvider(ctl)], opts: { move: { approvalMs: 4000, stepMs: 4000, commitMs: 700, settleMs: 40, ...move } } });
   return Object.assign(n, { ctl, live: () => live(ctl), move: () => n.svc.status().moves as any[], sessionFile: "" });
 }
@@ -360,6 +361,15 @@ test("history: the target gets the complete archive (message counts, chat list, 
   assert.equal(countMsgs(A, id), 800, "the source keeps its archive by default"); assert.ok(mediaOf(A).has(id, `${id}:c0|h0|att0`));
   assert.ok(liveOf(B, id) && !liveOf(A, id)); await settledOnly(A, B, id);
 });
+test("history: the receiving device shows the history as still arriving with its progress, not as finishing", async () => {
+  const { A, B, ids } = await histPair({ msgs: 800, a: { hook: async (e: any) => { if (e.dir === "send" && e.t === "mv-hrows") await new Promise((r) => setTimeout(r, 60)); } } as any }); const id = ids[0];
+  const r = await A.call("syncMoveStart", { accountId: id, deviceId: idOf(B), confirmed: true });
+  await finish(A, B, r.transferId);
+  const inView = () => B.move().find((m: any) => m.tid === r.transferId && m.role === "in");
+  await until(() => inView()?.stage === "history", "history streaming on the target", 20000);
+  const v = inView(); assert.equal(v.phase, "sending"); assert.ok(v.done > 0 && v.done <= v.total);
+  await until(() => byTid(A, r.transferId)?.phase === "done", "done", 30000);
+});
 const settledOnly = async (A: Dev, B: Dev, id: string) => { await new Promise((r) => setTimeout(r, 200)); assert.equal(Number(liveOf(A, id)) + Number(liveOf(B, id)), 1, "exactly one owner"); };
 
 test("history: without media only the messages go; 'remove the history from this device afterwards' deletes it here only after the target holds it, and it does not come back", async () => {
@@ -375,7 +385,7 @@ test("history: without media only the messages go; 'remove the history from this
 test("history: a failure in the middle keeps the login on the source (nothing committed, nothing wiped); then 'move without history' works", async () => {
   let n = 0, fired = false; const holder = {} as { A?: Dev };
   const hook: MoveOptions["hook"] = (e) => { if (!fired && e.dir === "send" && e.t === "mv-hrows" && ++n === 2) { fired = true; (holder.A!.svc as any).sessions.forEach((s: any) => s.ch.close()); } };
-  const { A, B, ids } = await histPair({ a: { hook }, msgs: 3000 }); holder.A = A; const id = ids[0];
+  const { A, B, ids } = await histPair({ a: { hook, resumeMs: 0 }, b: { resumeMs: 0 }, msgs: 3000 }); holder.A = A; const id = ids[0]; // without resuming: the drop ends it
   const r = await A.call("syncMoveStart", { accountId: id, deviceId: idOf(B), confirmed: true });
   await finish(A, B, r.transferId).catch(() => {}); await until(() => byTid(A, r.transferId)?.phase === "failed", "failed", 15000);
   assert.ok(byTid(A, r.transferId).histFailed, "marked as a history failure so the UI can offer 'move without history'");
@@ -384,6 +394,79 @@ test("history: a failure in the middle keeps the login on the source (nothing co
   const r2 = await A.call("syncMoveStart", { accountId: id, deviceId: idOf(B), confirmed: true, includeHistory: false });
   await finish(A, B, r2.transferId); await until(() => byTid(A, r2.transferId)?.phase === "done", "done without history", 15000);
   assert.ok(liveOf(B, id) && !liveOf(A, id)); assert.equal(countMsgs(A, id), 3000, "the source still has the archive");
+});
+
+test("the login changes while the history streams (WhatsApp's keys do): the target installs a copy taken after the source stopped the account there", async () => {
+  const holder = {} as { A?: Dev; id?: string }; let begins = 0, liveAtFresh: boolean | undefined, changed = false;
+  const hook: MoveOptions["hook"] = (e) => {
+    if (e.dir !== "send") return;
+    if (e.t === "mv-hrows" && !changed) { changed = true; const d = join(holder.A!.dir, "accounts", holder.id!, "auth"); writeFileSync(join(d, "creds.json"), JSON.stringify({ k: "NEWER-KEYS" })); writeFileSync(join(d, "session-new.json"), "fresh session"); }
+    if (e.t === "mv-begin" && ++begins === 2) liveAtFresh = liveOf(holder.A!, holder.id!);
+  };
+  const { A, B, ids } = await histPair({ a: { hook }, msgs: 300 }); const id = ids[0]; holder.A = A; holder.id = id;
+  const r = await A.call("syncMoveStart", { accountId: id, deviceId: idOf(B), confirmed: true });
+  await finish(A, B, r.transferId); await until(() => byTid(A, r.transferId)?.phase === "done", "done", 20000);
+  assert.equal(begins, 2, "the login went again after the history"); assert.equal(liveAtFresh, false, "the account was stopped on the source before the fresh copy was taken");
+  const got = join(B.dir, "accounts", id, "auth");
+  assert.equal(JSON.parse(readFileSync(join(got, "creds.json"), "utf8")).k, "NEWER-KEYS"); assert.equal(readFileSync(join(got, "session-new.json"), "utf8"), "fresh session");
+  assert.equal(countMsgs(B, id), 300); assert.ok(liveOf(B, id) && !liveOf(A, id)); await settledOnly(A, B, id);
+});
+test("the target cannot start the account at the end: the source, stopped for the hand-over, runs it again", async () => {
+  const { A, B, ids } = await histPair({ msgs: 100 }); const id = ids[0]; B.ctl.failIds.add(id);
+  const r = await A.call("syncMoveStart", { accountId: id, deviceId: idOf(B), confirmed: true });
+  await finish(A, B, r.transferId); await until(() => byTid(A, r.transferId)?.phase === "failed", "failed", 20000);
+  await until(() => liveOf(A, id), "the source runs the account again"); assert.ok(!liveOf(B, id)); await settledOnly(A, B, id);
+  assert.ok(existsSync(join(A.dir, "accounts", id, "auth", "creds.json")), "nothing wiped");
+});
+test("resume: the connection drops in the middle of the history files; after the reconnect it goes on, the files already there are only named, and the result is complete", async () => {
+  let n = 0, fired = false, skipped = 0, begins = 0, resent = 0; const holder = {} as { A?: Dev; B?: Dev };
+  const hook: MoveOptions["hook"] = (e) => {
+    if (e.dir !== "send") return;
+    if (e.t === "mv-hskip") skipped++; if (e.t === "mv-begin") begins++; if (fired && e.t === "mv-hfile") resent++;
+    if (!fired && e.t === "mv-hfile" && ++n === 3) { fired = true; return (async () => {
+      // cut only once the receiver holds the first two files (else which ones made it depends on timing)
+      await until(() => (holder.B!.move().find((m: any) => m.role === "in")?.histDone?.f ?? 0) >= 2, "two files arrived", 10000);
+      (holder.A!.svc as any).sessions.forEach((s: any) => s.ch.close()); })(); }
+  };
+  const { A, B, ids } = await histPair({ a: { hook }, msgs: 800 }); holder.A = A; holder.B = B; const id = ids[0];
+  const r = await A.call("syncMoveStart", { accountId: id, deviceId: idOf(B), confirmed: true });
+  await finish(A, B, r.transferId);
+  await until(() => fired, "the cut happens", 15000);
+  await until(() => byTid(A, r.transferId)?.phase === "done", "done after the reconnect", 30000);
+  assert.equal(byTid(B, r.transferId)?.phase, "done");
+  assert.equal(begins, 1, "the staged login was not sent again"); assert.equal(skipped, 2, "the two files that had arrived were only named"); assert.equal(skipped + resent, 4, "after the resume every file is either named or sent, once");
+  assert.equal(countMsgs(B, id), 800, "counts equal"); assert.equal(mediaSum(B, id), mediaSum(A, id), "media bytes equal");
+  assert.ok(liveOf(B, id) && !liveOf(A, id)); await settledOnly(A, B, id);
+});
+
+test("resume: the receiving device restarts in the middle of the history; after it is back the move goes on from what it holds and completes", async () => {
+  let n = 0, fired = false, begins = 0; const holder = {} as { B?: Dev; B2?: Dev };
+  const hook: MoveOptions["hook"] = (e) => {
+    if (e.dir !== "send") return; if (e.t === "mv-begin") begins++;
+    if (!fired && e.t === "mv-hfile" && ++n === 3) { fired = true; const B = holder.B!; void (async () => { await B.stop(); holder.B2 = await devM("B", null, {}, {}, { dir: B.dir, key: B.key, sqlite: true }); })(); }
+  };
+  const ids = ["signal-h1"], A = await devM("A", ids, { hook }), B = (holder.B = await devM("B", null, {}, {}, { sqlite: true })); await pair2(A, B); const id = ids[0];
+  await A.call("syncSetAccountMode", { accountId: id, mode: "none" }); A.store.deleteAccountData?.(id); A.store.putAccount({ id, provider: "signal", label: "Acct h1", status: "active" }); seedHistory(A, id, 800);
+  const r = await A.call("syncMoveStart", { accountId: id, deviceId: idOf(B), confirmed: true });
+  await finish(A, B, r.transferId);
+  await until(() => !!holder.B2, "the receiver is back", 20000);
+  const B2 = holder.B2!;
+  await until(() => byTid(A, r.transferId)?.phase === "done", "done after the restart", 30000);
+  assert.equal(byTid(B2, r.transferId)?.phase, "done"); assert.equal(begins, 1, "the staged login was kept over the restart, not sent again");
+  assert.equal(countMsgs(B2, id), 800); assert.equal(mediaSum(B2, id), mediaSum(A, id), "media bytes equal");
+  assert.ok(B2.live() && !liveOf(A, id)); assert.deepEqual(stageResidue(B2), [], "staging removed");
+});
+
+test("resume: the other device stays away longer than resumeMs -> the source gives up and keeps the account", async () => {
+  let n = 0, fired = false; const holder = {} as { B?: Dev };
+  const hook: MoveOptions["hook"] = (e) => { if (!fired && e.dir === "send" && e.t === "mv-hrows" && ++n === 2) { fired = true; void holder.B!.stop(); } };
+  const { A, B, ids } = await histPair({ a: { hook, resumeMs: 600 }, msgs: 3000 }); holder.B = B; const id = ids[0];
+  const r = await A.call("syncMoveStart", { accountId: id, deviceId: idOf(B), confirmed: true });
+  await finish(A, B, r.transferId).catch(() => {});
+  await until(() => fired, "the other device goes away", 15000);
+  await until(() => byTid(A, r.transferId)?.reconnecting === true, "waits for it to come back", 5000);
+  await until(() => byTid(A, r.transferId)?.phase === "failed", "gives up", 10000);
+  assert.match(byTid(A, r.transferId).error, /lost for too long/); assert.ok(liveOf(A, id) && existsSync(join(A.dir, "accounts", id)), "the source keeps the account");
 });
 
 test("history: the target's confirmation of the history is lost -> the source does not commit or wipe; one owner", async () => {
@@ -431,4 +514,15 @@ test("status answers at once while the first start-up work is still running (the
   const st: any = await Promise.race([A.call("syncStatus"), new Promise((r) => setTimeout(() => r("HUNG"), 1500))]);
   assert.notEqual(st, "HUNG"); assert.equal(st.loading, true); assert.deepEqual(st.devices, []);
   (A.svc as any).isReady = true; assert.equal((await A.call("syncStatus")).loading, undefined);
+});
+
+test("BENCH move throughput", { skip: process.env.MOVE_BENCH !== "1" }, async () => {
+  const { A, B, ids } = await histPair({ msgs: Number(process.env.BENCH_MSGS ?? 20_000) }); const id = ids[0];
+  for (let i = 0; i < Number(process.env.BENCH_FILES ?? 200); i++) mediaOf(A).put(id, `${id}:c${i % 2}|h${i}|att${i}`, { data: randomBytes(512 * 1024), mime: "image/png", name: "p.png" });
+  const all = Array.from({ length: Number(process.env.BENCH_FILES ?? 200) }, (_, i) => ({ id: "h" + i, chatId: `${id}:c${i % 2}`, sender: "Bob", senderId: "bob", text: `x ${i}`, time: new Date(Date.UTC(2026, 0, 1, 0, 0, i)).toISOString(), fromMe: false, attachments: [{ id: "att" + i, kind: "image", name: "p.png", mime: "image/png", size: 1 }] }));
+  A.store.putMessages(all as any);
+  const est = await A.call("syncMoveEstimate", { accountIds: [id], includeMedia: true });
+  const t0 = Date.now(); const r = await A.call("syncMoveStart", { accountId: id, deviceId: idOf(B), confirmed: true });
+  await finish(A, B, r.transferId); await until(() => byTid(A, r.transferId)?.phase === "done", "done", 600_000);
+  const s = (Date.now() - t0) / 1000; console.log(`BENCH ${(est.bytes / 1048576).toFixed(1)} MB, ${est.messages} msgs, ${est.files} files in ${s.toFixed(1)} s = ${(est.bytes / 1048576 / s).toFixed(1)} MB/s`);
 });

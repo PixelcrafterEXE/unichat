@@ -1,8 +1,69 @@
 diff --git a/lib/Socket/messages-send.js b/lib/Socket/messages-send.js
-index 38bb9e04d4f1cc61c2b3512dee85d7b0b430764f..c2e93fd449abf68fa790ed825127a386b21e990c 100644
+index 38bb9e04d4f1cc61c2b3512dee85d7b0b430764f..c047d2d8590c20076d81ae2bd95b10e8f7088848 100644
 --- a/lib/Socket/messages-send.js
 +++ b/lib/Socket/messages-send.js
-@@ -313,7 +313,7 @@ export const makeMessagesSocket = (config) => {
+@@ -17,6 +17,9 @@ export const makeMessagesSocket = (config) => {
+             stdTTL: DEFAULT_CACHE_TTLS.USER_DEVICES, // 5 minutes
+             useClones: false
+         });
++    /** UNIMSG: device addresses whose keys WhatsApp refused (see assertSessions), with when; left out of a send for an hour */
++    const refusedKeyJids = new Map();
++    const keyRefused = (jid) => { const t = refusedKeyJids.get(jid); if (t === undefined) return false; if (Date.now() - t > 3600000) { refusedKeyJids.delete(jid); return false; } return true; };
+     let mediaConn;
+     const refreshMediaConn = async (forceGet = false) => {
+         const media = await mediaConn;
+@@ -173,7 +176,7 @@ export const makeMessagesSocket = (config) => {
+         }
+         if (jidsRequiringFetch.length) {
+             logger.debug({ jidsRequiringFetch }, 'fetching sessions');
+-            const result = await query({
++            const fetchKeys = (list) => query({
+                 tag: 'iq',
+                 attrs: {
+                     xmlns: 'encrypt',
+@@ -184,13 +187,40 @@ export const makeMessagesSocket = (config) => {
+                     {
+                         tag: 'key',
+                         attrs: {},
+-                        content: jidsRequiringFetch.map(jid => ({
++                        content: list.map(jid => ({
+                             tag: 'user',
+                             attrs: { jid }
+                         }))
+                     }
+                 ]
+             });
++            let result;
++            try {
++                result = await fetchKeys(jidsRequiringFetch);
++            }
++            catch (err) {
++                // UNIMSG: one address WhatsApp refuses ("bad-request") fails the whole request and with it every send to that chat.
++                // Ask for each one alone and leave out only the refused ones (relayMessage skips them; the device asks for a retry).
++                if (err?.data !== 400) {
++                    throw err;
++                }
++                const refused = [];
++                for (const jid of jidsRequiringFetch) {
++                    try {
++                        await parseAndInjectE2ESessions(await fetchKeys([jid]), signalRepository);
++                        didFetchNewSession = true;
++                    }
++                    catch (e) {
++                        if (e?.data !== 400) {
++                            throw e;
++                        }
++                        refused.push(jid);
++                        refusedKeyJids.set(jid, Date.now());
++                    }
++                }
++                logger.debug({ refused }, 'sessions refused');
++                return didFetchNewSession;
++            }
+             await parseAndInjectE2ESessions(result, signalRepository);
+             didFetchNewSession = true;
+         }
+@@ -313,7 +343,7 @@ export const makeMessagesSocket = (config) => {
                  await sendNode(stanza);
                  return;
              }
@@ -11,7 +72,32 @@ index 38bb9e04d4f1cc61c2b3512dee85d7b0b430764f..c2e93fd449abf68fa790ed825127a386
                  extraAttrs['decrypt-fail'] = 'hide';
              }
              if (isGroup || isStatus) {
-@@ -479,6 +479,18 @@ export const makeMessagesSocket = (config) => {
+@@ -381,7 +411,9 @@ export const makeMessagesSocket = (config) => {
+                         }
+                     };
+                     await assertSessions(senderKeyJids, false);
+-                    const result = await createParticipantNodes(senderKeyJids, senderKeyMsg, extraAttrs);
++                    // UNIMSG: devices whose keys WhatsApp refused get no sender key now (and are not marked as having it): they ask for a retry
++                    const skJids = senderKeyJids.filter(j => { if (!keyRefused(j)) return true; delete senderKeyMap[j]; return false; });
++                    const result = await createParticipantNodes(skJids, senderKeyMsg, extraAttrs);
+                     shouldIncludeDeviceIdentity = shouldIncludeDeviceIdentity || result.shouldIncludeDeviceIdentity;
+                     participants.push(...result.nodes);
+                 }
+@@ -419,9 +451,11 @@ export const makeMessagesSocket = (config) => {
+                     allJids.push(jid);
+                 }
+                 await assertSessions(allJids, false);
++                // UNIMSG: a device whose keys WhatsApp refused gets nothing; never the recipient's own phone (device 0): that send must fail
++                const sendable = (j) => !keyRefused(j) || (!j.startsWith(meUser + '@') && !j.startsWith(meUser + ':') && !jidDecode(j)?.device);
+                 const [{ nodes: meNodes, shouldIncludeDeviceIdentity: s1 }, { nodes: otherNodes, shouldIncludeDeviceIdentity: s2 }] = await Promise.all([
+-                    createParticipantNodes(meJids, meMsg, extraAttrs),
+-                    createParticipantNodes(otherJids, message, extraAttrs)
++                    createParticipantNodes(meJids.filter(sendable), meMsg, extraAttrs),
++                    createParticipantNodes(otherJids.filter(sendable), message, extraAttrs)
+                 ]);
+                 participants.push(...meNodes);
+                 participants.push(...otherNodes);
+@@ -479,6 +513,18 @@ export const makeMessagesSocket = (config) => {
                  });
                  logger.debug({ jid }, 'adding device identity');
              }
@@ -30,7 +116,7 @@ index 38bb9e04d4f1cc61c2b3512dee85d7b0b430764f..c2e93fd449abf68fa790ed825127a386
              if (additionalNodes && additionalNodes.length > 0) {
                  ;
                  stanza.content.push(...additionalNodes);
-@@ -489,7 +501,7 @@ export const makeMessagesSocket = (config) => {
+@@ -489,7 +535,7 @@ export const makeMessagesSocket = (config) => {
          return msgId;
      };
      const getMessageType = (message) => {

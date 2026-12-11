@@ -380,7 +380,7 @@ function AccountCard({ a, p, onLogin, onAction }: { a: Account; p?: ProviderInfo
           {a.provider === "signal" && !signedOut && <button className="secondary" id="signal-history" title="Add old messages from a Signal backup made on your phone" onClick={() => setImporting((v) => !v)}>Import chat history</button>}
           {a.provider === "whatsapp" && !signedOut && <button className="secondary" id="whatsapp-history" title="Add old messages from a WhatsApp backup made on your phone" onClick={() => setImporting((v) => !v)}>Import chat history</button>}
           <span className="aspacer" />
-          {!signedOut && a.everLinked && !a.via && <button className="secondary" title="Log out but keep your chats and messages as a read-only archive" onClick={() => onAction("signout")}>Sign out</button>}
+          {!signedOut && !a.via && (a.everLinked || a.state === "disconnected" || a.state === "connecting") && <button className="secondary" data-act="signout" title={a.everLinked ? "Log out but keep your chats and messages as a read-only archive" : "End this session; you can sign in again afterwards"} onClick={() => onAction("signout")}>Sign out</button>}
           <button className="danger" title="Delete this account and all its data from this device" onClick={() => onAction("remove")}>{signedOut ? "Delete archive" : "Remove"}</button>
         </div>
         {importing && a.provider === "signal" && <div className="aimport"><SignalBackupImport accountId={a.id} /></div>}
