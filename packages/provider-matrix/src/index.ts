@@ -263,7 +263,12 @@ class MatrixConnector implements Connector {
       this.importPrompt = undefined; this.state("connected", `Imported ${r} message keys from the file`);
       return;
     }
-    if (!this.pendingLogin || this.pendingLogin.promptId !== promptId) throw new Error("stale login prompt");
+    if (!this.pendingLogin || this.pendingLogin.promptId !== promptId) {
+      // the form was shown for an earlier prompt of this account (it was started again meanwhile, or a browser sign-in was begun): while it is
+      // not signed in, what the user typed is still good. Only a second submit after a successful sign-in is refused.
+      if (this.session) throw new Error("This Matrix account is already signed in.");
+      this.closeSso(); this.pendingLogin = { promptId };
+    }
     const baseUrl = await this.resolveHomeserver((values.homeserver ?? "").trim());
     const username = (values.username ?? "").trim();
     const password = values.password ?? "";

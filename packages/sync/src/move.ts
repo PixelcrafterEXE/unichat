@@ -310,10 +310,16 @@ export class MoveService {
   private async recover(l: Live, e0: unknown): Promise<boolean> {
     const r = l.rec, step = this.o().stepMs ?? 60_000;
     let e = e0;
-    for (;;) {
+    for (let attempt = 0; ; attempt++) {
       if (l.cancelled) throw l.cancelled;
       if (!(e instanceof Dropped) || this.resumeMs() <= 0) throw e;
       l.dropped ??= this.d.now(); l.inHistory = false; this.d.changed();
+      // a real pause before every try: right after a drop the session may still count as online while every send fails, and retrying at once
+      // spun on promises without ever letting the timers run that clean the session up
+      const left = l.dropped + this.resumeMs() - this.d.now();
+      if (left <= 0) throw new Cancelled("The connection to the other device was lost for too long. Nothing changed.", "them");
+      await new Promise<void>((ok) => { const t = setTimeout(ok, Math.min(left, 300 * 2 ** Math.min(attempt, 5))); t.unref?.(); });
+      if (l.cancelled) throw l.cancelled;
       try {
         await this.awaitPeer(l);
         l.q = []; l.rkeys = new Set();

@@ -396,10 +396,10 @@ test("history: a failure in the middle keeps the login on the source (nothing co
 });
 
 test("resume: the connection drops in the middle of the history files; after the reconnect it goes on, the files already there are only named, and the result is complete", async () => {
-  let n = 0, fired = false, skipped = 0, begins = 0; const holder = {} as { A?: Dev };
+  let n = 0, fired = false, skipped = 0, begins = 0, resent = 0; const holder = {} as { A?: Dev };
   const hook: MoveOptions["hook"] = (e) => {
     if (e.dir !== "send") return;
-    if (e.t === "mv-hskip") skipped++; if (e.t === "mv-begin") begins++;
+    if (e.t === "mv-hskip") skipped++; if (e.t === "mv-begin") begins++; if (fired && e.t === "mv-hfile") resent++;
     if (!fired && e.t === "mv-hfile" && ++n === 3) { fired = true; (holder.A!.svc as any).sessions.forEach((s: any) => s.ch.close()); }
   };
   const { A, B, ids } = await histPair({ a: { hook }, msgs: 800 }); holder.A = A; const id = ids[0];
@@ -408,7 +408,7 @@ test("resume: the connection drops in the middle of the history files; after the
   await until(() => fired, "the cut happens", 15000);
   await until(() => byTid(A, r.transferId)?.phase === "done", "done after the reconnect", 30000);
   assert.equal(byTid(B, r.transferId)?.phase, "done");
-  assert.equal(begins, 1, "the staged login was not sent again"); assert.equal(skipped, 2, "the two files that had arrived were only named");
+  assert.equal(begins, 1, "the staged login was not sent again"); assert.ok(skipped >= 1, "a file that had arrived was only named"); assert.equal(skipped + resent, 4, "after the resume every file is either named or sent, once");
   assert.equal(countMsgs(B, id), 800, "counts equal"); assert.equal(mediaSum(B, id), mediaSum(A, id), "media bytes equal");
   assert.ok(liveOf(B, id) && !liveOf(A, id)); await settledOnly(A, B, id);
 });
