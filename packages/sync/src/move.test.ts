@@ -250,10 +250,11 @@ test("an account that is already signed in on the target is refused before the t
 // ---------------------------------------------------------------- history copies (mirrors), relayed copies, several accounts at once
 const liveOf = (n: Dev, id: string) => (n.ctl.by[id]?.s ?? 0) > (n.ctl.by[id]?.t ?? 0);
 const chat = (id: string) => id + ":c1";
-async function devM(name: string, ids: string[] | null, move: MoveOptions = {}, files: Record<string, Buffer> = {}): Promise<Dev> {
-  const ctl: Ctl = { started: 0, stopped: 0, loggedOut: 0, failStart: false, failIds: new Set(), by: {} }, dir = tmp(name);
+/** `again`: the same device once more (its folder and key; an sqlite store so its data survives), e.g. after a restart */
+async function devM(name: string, ids: string[] | null, move: MoveOptions = {}, files: Record<string, Buffer> = {}, again?: { dir?: string; key?: Uint8Array; sqlite?: boolean }): Promise<Dev> {
+  const ctl: Ctl = { started: 0, stopped: 0, loggedOut: 0, failStart: false, failIds: new Set(), by: {} }, dir = again?.dir ?? tmp(name);
   for (const id of ids ?? []) { const f = join(dir, "accounts", id, "auth", "creds.json"); mkdirSync(join(f, ".."), { recursive: true }); writeFileSync(f, JSON.stringify({ k: SECRET + id })); for (const [rel, d] of Object.entries(files)) { mkdirSync(join(dir, "accounts", id, rel, ".."), { recursive: true }); writeFileSync(join(dir, "accounts", id, rel), d); } }
-  const n = await node(name, "memory", dir, ids ? (s) => { for (const id of ids) { s.putAccount({ id, provider: "signal", label: "Acct " + id.slice(-2), status: "active" }); s.putMessages([{ id: "m1", chatId: chat(id), sender: "Bob", senderId: "bob", text: "hello " + id, time: "2026-01-01T00:00:00Z", fromMe: false }]); } } : undefined, undefined,
+  const n = await node(name, again?.sqlite ? "sqlite" : "memory", dir, ids ? (s) => { for (const id of ids) { s.putAccount({ id, provider: "signal", label: "Acct " + id.slice(-2), status: "active" }); s.putMessages([{ id: "m1", chatId: chat(id), sender: "Bob", senderId: "bob", text: "hello " + id, time: "2026-01-01T00:00:00Z", fromMe: false }]); } } : undefined, again?.key,
     { factories: [mkProvider(ctl)], opts: { move: { approvalMs: 4000, stepMs: 4000, commitMs: 700, settleMs: 40, ...move } } });
   return Object.assign(n, { ctl, live: () => live(ctl), move: () => n.svc.status().moves as any[], sessionFile: "" });
 }
@@ -411,6 +412,24 @@ test("resume: the connection drops in the middle of the history files; after the
   assert.equal(begins, 1, "the staged login was not sent again"); assert.ok(skipped >= 1, "a file that had arrived was only named"); assert.equal(skipped + resent, 4, "after the resume every file is either named or sent, once");
   assert.equal(countMsgs(B, id), 800, "counts equal"); assert.equal(mediaSum(B, id), mediaSum(A, id), "media bytes equal");
   assert.ok(liveOf(B, id) && !liveOf(A, id)); await settledOnly(A, B, id);
+});
+
+test("resume: the receiving device restarts in the middle of the history; after it is back the move goes on from what it holds and completes", async () => {
+  let n = 0, fired = false, begins = 0; const holder = {} as { B?: Dev; B2?: Dev };
+  const hook: MoveOptions["hook"] = (e) => {
+    if (e.dir !== "send") return; if (e.t === "mv-begin") begins++;
+    if (!fired && e.t === "mv-hfile" && ++n === 3) { fired = true; const B = holder.B!; void (async () => { await B.stop(); holder.B2 = await devM("B", null, {}, {}, { dir: B.dir, key: B.key, sqlite: true }); })(); }
+  };
+  const ids = ["signal-h1"], A = await devM("A", ids, { hook }), B = (holder.B = await devM("B", null, {}, {}, { sqlite: true })); await pair2(A, B); const id = ids[0];
+  await A.call("syncSetAccountMode", { accountId: id, mode: "none" }); A.store.deleteAccountData?.(id); A.store.putAccount({ id, provider: "signal", label: "Acct h1", status: "active" }); seedHistory(A, id, 800);
+  const r = await A.call("syncMoveStart", { accountId: id, deviceId: idOf(B), confirmed: true });
+  await finish(A, B, r.transferId);
+  await until(() => !!holder.B2, "the receiver is back", 20000);
+  const B2 = holder.B2!;
+  await until(() => byTid(A, r.transferId)?.phase === "done", "done after the restart", 30000);
+  assert.equal(byTid(B2, r.transferId)?.phase, "done"); assert.equal(begins, 1, "the staged login was kept over the restart, not sent again");
+  assert.equal(countMsgs(B2, id), 800); assert.equal(mediaSum(B2, id), mediaSum(A, id), "media bytes equal");
+  assert.ok(B2.live() && !liveOf(A, id)); assert.deepEqual(stageResidue(B2), [], "staging removed");
 });
 
 test("resume: the other device stays away longer than resumeMs -> the source gives up and keeps the account", async () => {

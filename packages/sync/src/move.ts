@@ -83,6 +83,9 @@ export class Stage {
     const b = readFileSync(join(this.root(), i + ".sealed")), d = createDecipheriv("aes-256-gcm", this.key, b.subarray(0, 12)); d.setAAD(Buffer.from(this.tid + ":" + i)); d.setAuthTag(b.subarray(12, 28));
     return Buffer.concat([d.update(b.subarray(28)), d.final()]);
   }
+  /** sealed metadata of the transfer (what arrived), for going on after a restart */
+  putMeta(name: "plan" | "keys", v: unknown) { if (this.dir) this.put(name === "plan" ? -1 : -2, Buffer.from(JSON.stringify(v))); }
+  getMeta<T>(name: "plan" | "keys"): T | undefined { if (!this.dir) return undefined; try { return JSON.parse(this.get(name === "plan" ? -1 : -2).toString("utf8")) as T; } catch { return undefined; } }
   clear() { this.mem.clear(); if (this.dir) try { rmSync(this.root(), { recursive: true, force: true }); } catch { /* best effort */ } }
 }
 /** Remove staging folders that no record claims (a crash between staging and the record). */
@@ -96,7 +99,7 @@ interface Live {
   hm: number; hf: number; inHistory?: boolean; histOk?: boolean;
   /** connection lost: since when; `pause` is the source waiting for the peer to come back */ dropped?: number; pause?: { ok(): void; fail(e: Error): void };
   /** target: history files complete in this transfer (kept across resumes), their bytes; may the history begin again */ gotKeys?: Set<string>; gotFileBytes?: number; rehist?: boolean;
-  /** source: what the target already holds, collected from mv-rkeys */ rkeys?: Set<string>;
+  /** source: what the target already holds, collected from mv-rkeys */ rkeys?: Set<string>; keysSaved?: number;
   /** speed log: bytes since the last line, when it was, ms spent sending (source) / handling frames (target) */ st?: { t: number; b: number; busy: number; total: number; t0: number }; hist?: { m: number; f: number; cur?: { chatId: string; messageId: string; attId: string; mime: string; name?: string; size: number; sha: string; next: number; chunks: Buffer[]; got: number; h: ReturnType<typeof createHash> } }; hq: Promise<void>;
   // source
   bundle?: { files: { rel: string; data: Buffer; sha: string }[] }; sentBytes: number;
@@ -105,18 +108,30 @@ interface Live {
 }
 
 export class MoveService {
-  private live = new Map<string, Live>(); private batches = new Map<string, { queue: string[]; stopped: boolean }>(); private accepted = new Map<string, { peer: string; allowed: Set<string>; at: number }>(); private prepares = new Map<string, number[]>(); private disposed = false;
+  private live = new Map<string, Live>(); /** incoming transfers kept over a restart, waiting for the source: tid -> give-up timer */ private orphans = new Map<string, ReturnType<typeof setTimeout>>(); private batches = new Map<string, { queue: string[]; stopped: boolean }>(); private accepted = new Map<string, { peer: string; allowed: Set<string>; at: number }>(); private prepares = new Map<string, number[]>(); private disposed = false;
   constructor(private d: MoveDeps) {
     for (const r of Object.values(this.recs())) {
       // anything that was in flight when this process stopped: nothing was handed over yet -> it is over (never "committing": that one is resolved by asking)
       if (r.role === "out" && (r.state === "asking" || r.state === "sending" || r.state === "queued")) { r.state = "failed"; r.reason = "Interrupted: this device restarted. Nothing changed."; this.save(r); }
+      // incoming, already accepted: what arrived is on disk (staged login sealed, history merged); wait for the source to come back and go on
+      if (r.role === "in" && (r.state === "staging" || r.state === "staged") && this.d.dir && this.resumeMs() > 0) { this.waitAfterRestart(r); continue; }
       if (r.role === "in" && (r.state === "asking" || r.state === "staging" || r.state === "staged")) { r.state = "aborted"; r.reason = "Interrupted: this device restarted. Nothing was installed."; this.save(r); }
     }
-    sweepStages(this.d.dir, new Set());
+    sweepStages(this.d.dir, new Set(this.orphans.keys()));
   }
   private o() { return this.d.opts; }
   private async tx(peer: string, msg: any) { if ((await this.o().hook?.({ dir: "send", t: msg.t, tid: msg.tid })) === "drop") return; try { return await this.d.send(peer, msg); } catch { throw new Dropped(); } }
   private resumeMs() { return this.o().resumeMs ?? RESUME_MS; }
+  private waitAfterRestart(r: MoveRec) {
+    const t = setTimeout(() => { this.orphans.delete(r.tid); const cur = this.recs()[r.tid]; if (cur && !this.live.has(r.tid) && (cur.state === "staging" || cur.state === "staged")) { new Stage(this.d.dir, this.d.sealKey, r.tid).clear(); this.set(cur, "aborted", "Interrupted: this device restarted and the other device did not come back in time. Nothing was installed."); } }, this.resumeMs());
+    t.unref?.(); this.orphans.set(r.tid, t);
+  }
+  /** what arrived so far, sealed in the staging folder (throttled: at most every 5 s, and at once when the connection drops) */
+  private keepKeys(l: Live, now = false) {
+    if (!l.stage || l.rec.role !== "in") return;
+    const due = now || this.d.now() - (l.keysSaved ?? 0) > 5000; if (!due) return;
+    l.keysSaved = this.d.now(); try { l.stage.putMeta("keys", { keys: [...(l.gotKeys ?? [])], bytes: l.gotFileBytes ?? 0 }); } catch { /* best effort */ }
+  }
   /** Speed log (one line per 15 s and one at the end, no names or content): how fast, and whether this side was busy or waiting for the other. */
   private stat(l: Live, bytes: number, busyMs: number, end = false) {
     const now = this.d.now(), s = (l.st ??= { t: now, b: 0, busy: 0, total: 0, t0: now }); s.b += bytes; s.busy += busyMs; s.total += bytes;
@@ -127,6 +142,7 @@ export class MoveService {
   }
   private recs(): Record<string, MoveRec> { return this.d.kv.get<Record<string, MoveRec>>(KEY) ?? {}; }
   private save(r: MoveRec) {
+    if (this.disposed) return; // shutting down: the database may be closed already; what is on disk decides at the next start
     const all = this.recs(); r.updated = this.d.now(); all[r.tid] = r;
     const ids = Object.keys(all);
     if (ids.length > 300) for (const id of ids.sort((a, b) => all[a].updated - all[b].updated).slice(0, ids.length - 300)) if (all[id].state !== "committing") delete all[id];
@@ -159,7 +175,7 @@ export class MoveService {
     // the login is staged while the chat history still streams in: that is still receiving, with its own progress, not "finishing"
     else if (l?.inHistory) phase = "sending";
     else phase = "finishing";
-    return { ...r, from, to, done, total, phase, ...(l?.dropped && (phase === "sending" || phase === "finishing") ? { reconnecting: true } : {}), error: phase === "failed" ? r.reason : undefined, ...(r.hist ? { histDone: { m: l?.hm ?? (phase === "done" ? r.hist.m : 0), f: l?.hf ?? (phase === "done" ? r.hist.f : 0) }, stage: (l?.inHistory ? "history" : "login") as "history" | "login" } : {}) };
+    return { ...r, from, to, done, total, phase, ...((l?.dropped || (!l && this.orphans.has(r.tid))) && (phase === "sending" || phase === "finishing") ? { reconnecting: true } : {}), error: phase === "failed" ? r.reason : undefined, ...(r.hist ? { histDone: { m: l?.hm ?? (phase === "done" ? r.hist.m : 0), f: l?.hf ?? (phase === "done" ? r.hist.f : 0) }, stage: (l?.inHistory ? "history" : "login") as "history" | "login" } : {}) };
   }
 
   // ============================================================ source: start / cancel
@@ -225,6 +241,7 @@ export class MoveService {
   }
   /** Either side may cancel until the target starts to install. */
   async cancel(tid: string) {
+    if (this.orphans.has(tid) && !this.live.has(tid)) { const r0 = this.recs()[tid]; if (r0) this.revive(r0); }
     const l = this.live.get(tid), r = l?.rec ?? this.recs()[tid]; if (!r) throw new Error("Unknown move.");
     if (r.role === "out" && (r.state === "committing" || r.state === "wiping")) throw new Error("It is too late to cancel: the other device is taking over. Wait a moment.");
     if (r.role === "in" && (r.state === "committing" || r.state === "owned")) throw new Error("It is too late to cancel.");
@@ -233,6 +250,19 @@ export class MoveService {
     void this.tx(r.peer, { t: "mv-cancel", mv: MOVE_VERSION, tid }).catch(() => {});
     this.end(l ?? this.adopt(r), new Cancelled("Cancelled.", "me"));
     return {};
+  }
+  /** an incoming transfer kept over a restart: rebuild what is needed to go on from the staging folder */
+  private revive(r: MoveRec): Live {
+    clearTimeout(this.orphans.get(r.tid)); this.orphans.delete(r.tid);
+    const l = this.adopt(r), st = new Stage(this.d.dir, this.d.sealKey, r.tid); l.stage = st;
+    if (r.state === "staged" && r.kind !== "history") {
+      const plan = st.getMeta<{ rel: string; size: number; sha: string }[]>("plan");
+      if (plan && plan.length === r.files) { l.plan = plan; l.filesDone = plan.length; } else { r.state = "staging"; this.save(r); } // without its list the login comes again
+    }
+    const k = st.getMeta<{ keys: string[]; bytes: number }>("keys");
+    l.gotKeys = new Set(k?.keys ?? []); l.gotFileBytes = k?.bytes ?? 0;
+    if (r.history) l.hist = { m: 0, f: 0 };
+    return l;
   }
   private adopt(r: MoveRec): Live { const l: Live = { rec: r, q: [], sentBytes: 0, filesDone: 0, gotBytes: 0, hm: 0, hf: 0, hq: Promise.resolve() }; this.live.set(r.tid, l); return l; }
 
@@ -246,6 +276,7 @@ export class MoveService {
   }
   /** Stop a transfer that has not been handed over: wake whoever waits, roll the staging back. */
   private end(l: Live, why: Cancelled) {
+    if (this.disposed) { clearTimeout(l.timer); return; }
     const r = l.rec; l.cancelled ??= why;
     if (r.role === "in" && ["asking", "staging", "staged"].includes(r.state)) { l.stage?.clear(); l.stage = undefined; l.cur = undefined; this.set(r, "aborted", why.by === "me" ? "Cancelled." : why.message); }
     else if (r.role === "out" && ["asking", "sending"].includes(r.state)) { if (l.bundle) l.bundle = undefined; this.set(r, "failed", why.by === "me" ? "Cancelled. Nothing changed." : why.message); }
@@ -512,7 +543,7 @@ export class MoveService {
     const c = l.hist!.cur!; if (c.h.digest("hex") !== c.sha) throw new Error("A history file arrived damaged (checksum mismatch). Nothing was moved.");
     this.d.host.history.applyMedia(l.rec.acct, { chatId: c.chatId, messageId: c.messageId, attId: c.attId, mime: c.mime, name: c.name, data: Buffer.concat(c.chunks) });
     l.hist!.cur = undefined; l.hist!.f++; l.hf = l.hist!.f;
-    (l.gotKeys ??= new Set()).add(fileKey(c.chatId, c.messageId, c.attId)); l.gotFileBytes = (l.gotFileBytes ?? 0) + c.size;
+    (l.gotKeys ??= new Set()).add(fileKey(c.chatId, c.messageId, c.attId)); l.gotFileBytes = (l.gotFileBytes ?? 0) + c.size; this.keepKeys(l);
   }
   /** a file this device already received before the connection dropped: counted, not sent again */
   private onHSkip(l0: Live | undefined, x: any) {
@@ -521,8 +552,10 @@ export class MoveService {
     l.hist.f++; l.hf = l.hist.f; this.armIdle(l); this.d.changed();
   }
   /** Target: the source is back after a drop. Answer what is here; partial pieces are thrown away and come again. */
-  private async onResume(peer: string, l: Live | undefined, r: MoveRec) {
+  private async onResume(peer: string, l0: Live | undefined, r: MoveRec) {
+    let l = l0;
     const no = (error: string) => void this.tx(peer, { t: "mv-resumed", mv: MOVE_VERSION, tid: r.tid, ok: false, error }).catch(() => {});
+    if (!l && r.role === "in" && this.orphans.has(r.tid) && ["staging", "staged"].includes(r.state)) l = this.revive(r);
     if (!l || r.role !== "in" || !["staging", "staged"].includes(r.state)) return no("This device no longer holds the transfer (it restarted or gave up). Nothing was installed.");
     clearTimeout(l.timer); l.dropped = undefined;
     if (r.state === "staging") { l.plan = undefined; l.cur = undefined; l.filesDone = 0; }
@@ -576,7 +609,7 @@ export class MoveService {
   private onEnd(l0: Live | undefined, x: any) {
     const l = this.need(l0, "staging"); if (!l.plan || l.filesDone !== l.plan.length) throw new Error("The transfer ended early. Nothing was installed.");
     if (x.manifest !== manifestHash(l.plan)) throw new Error("The transfer did not verify. Nothing was installed.");
-    clearTimeout(l.timer); this.set(l.rec, "staged");
+    clearTimeout(l.timer); try { l.stage?.putMeta("plan", l.plan); } catch { /* best effort: without it a restart sends the login again */ } this.set(l.rec, "staged");
     void this.tx(l.rec.peer, { t: "mv-staged", mv: MOVE_VERSION, tid: l.rec.tid, ok: true }).catch(() => {});
     // staged and waiting for mv-commit: give up if it never comes
     this.armIdle(l);
@@ -621,6 +654,7 @@ export class MoveService {
     for (const l of this.live.values()) if (l.rec.peer === peer && l.rec.role === "out") l.pause?.ok(); // a paused transfer goes on
   }
   onDown(peer: string) {
+    if (this.disposed) return;
     for (const l of [...this.live.values()]) {
       const r = l.rec; if (r.peer !== peer) continue;
       const resumable = this.resumeMs() > 0;
@@ -628,7 +662,7 @@ export class MoveService {
       else if (r.role === "out" && ["asking", "sending"].includes(r.state)) this.end(l, new Cancelled("The connection to the other device was lost. Nothing changed.", "them"));
       else if (r.role === "in" && ["staging", "staged"].includes(r.state) && resumable) {
         // keep what arrived; throw away the piece that was half way; give up if the source does not come back in time
-        l.dropped ??= this.d.now(); l.cur = undefined; if (l.hist) l.hist.cur = undefined;
+        l.dropped ??= this.d.now(); l.cur = undefined; if (l.hist) l.hist.cur = undefined; this.keepKeys(l, true);
         clearTimeout(l.timer); l.timer = setTimeout(() => this.end(l, new Cancelled("The connection to the other device was lost for too long. Nothing was installed.", "them")), this.resumeMs()); l.timer.unref?.();
         this.d.changed();
       }
@@ -637,7 +671,11 @@ export class MoveService {
     }
   }
   tick() { for (const r of Object.values(this.recs())) if (r.role === "out" && r.state === "committing") this.resolve(r.tid); }
-  dispose() { this.disposed = true; for (const l of this.live.values()) { clearTimeout(l.timer); l.waiter?.fail(new Error("stopped")); l.stage?.clear(); } }
+  dispose() { this.disposed = true; for (const t of this.orphans.values()) clearTimeout(t); for (const l of this.live.values()) {
+    clearTimeout(l.timer); l.waiter?.fail(new Error("stopped"));
+    // an accepted incoming transfer survives the restart (see waitAfterRestart): keep its staging and what arrived
+    if (l.rec.role === "in" && (l.rec.state === "staging" || l.rec.state === "staged") && this.d.dir && this.resumeMs() > 0) this.keepKeys(l, true); else l.stage?.clear();
+  } }
 }
 const REASONS: Record<string, string> = {
   denied: "The other device said no.", busy: "The other device is already handling a move.", replay: "The other device refused: this move was already used.",
