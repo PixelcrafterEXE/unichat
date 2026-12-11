@@ -41,7 +41,8 @@ export interface SyncHostApi {
   adopt(accountId: string, conn: Connector): Promise<void>;
   /** device sync: say which other device this account is used through (or clear it); shown next to the account state */
   annotate(accountId: string, via: AccountVia | undefined): void;
-  release(accountId: string): Promise<void>;
+  /** `conn`: only if this connector is still the one attached (a relay must not stop a login made here meanwhile). */
+  release(accountId: string, conn?: Connector): Promise<void>;
   media: { get(accountId: string, key: string): { data: Uint8Array; mime: string; name?: string } | undefined; put(accountId: string, key: string, v: { data: Uint8Array; mime: string; name?: string }): void; has(accountId: string, key: string): boolean };
   provider(name: string): Pick<ProviderFactory, "exportSession" | "importSession" | "name" | "displayName" | "capabilities"> | undefined;
   /** Device-to-device move, source side: the account's session as portable files (does not change anything). */
@@ -275,7 +276,7 @@ export class Hub {
       emit: (e, d) => this.emit(e, d), reload: (o) => this.reloadFromStore(o), indexMessage: (m) => { this.activity.delete(m.chatId); try { this.searchIndex.upsert(m); } catch { /* index is best effort */ } }, call: (m, p) => this.call(m, p), accountsDir: this.dataDir, subscribe: (l) => this.subscribe(l),
       connector: (id) => { const a = this.accounts.get(id); return a && a.conn && !this.offlineKind(a) ? a.conn : undefined; },
       isLive: (id) => !!this.accounts.get(id)?.conn, accountInfo: (id) => this.accounts.get(id)?.info,
-      adopt: (id, conn) => this.adoptConnector(id, conn), annotate: (id, via) => this.annotateAccount(id, via), release: (id) => this.releaseConnector(id),
+      adopt: (id, conn) => this.adoptConnector(id, conn), annotate: (id, via) => this.annotateAccount(id, via), release: (id, conn) => this.releaseConnector(id, conn),
       media: { get: (a, k) => this.media.get(a, k), put: (a, k, v) => this.media.put(a, k, v), has: (a, k) => this.media.has(a, k) },
       provider: (n) => this.factories.get(n),
       history: { ensureAccount: (a, p, l) => { if (!this.store.listAccounts().some((x) => x.id === a)) { this.store.putAccount({ id: a, provider: p, label: l, status: "archived" }); void this.reloadFromStore(); } }, estimate: (a, m) => historyEstimate({ store: this.store, media: this.media }, a, m), pieces: (a, m) => historyPieces({ store: this.store, media: this.media }, a, m), applyRows: (a, r) => applyHistoryRows({ store: this.store, media: this.media }, a, r), applyMedia: (a, p) => applyHistoryMedia({ store: this.store, media: this.media }, a, p), remove: (a) => { removeHistory({ store: this.store, media: this.media }, a); this.cacheSig.delete(a); this.emit("chats-changed", { accountId: a }); } },
@@ -296,8 +297,9 @@ export class Hub {
     if (via) a.info.via = via; else delete a.info.via;
     this.emit("account", { id, state: a.info.state, via: via ?? null });
   }
-  private async releaseConnector(id: string) {
-    const a = this.accounts.get(id); this.diag.log("connector-release", { account: id, had: !!a?.conn }); if (!a?.conn) return;
+  private async releaseConnector(id: string, only?: Connector) {
+    const a = this.accounts.get(id); this.diag.log("connector-release", { account: id, had: !!a?.conn, other: !!only && a?.conn !== only }); if (!a?.conn) return;
+    if (only && a.conn !== only) return; // the account was signed in here meanwhile: that login stays
     await a.conn.stop().catch(() => {}); a.conn = undefined; a.info.state = "signed-out"; this.refreshCaps(a);
     this.emit("account", { id, state: "signed-out" }); this.emit("chats-changed", { accountId: id });
   }

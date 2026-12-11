@@ -329,9 +329,10 @@ export class Proxies {
   /** `byUser`: the user chose to stop; the account is then not picked up automatically again until they choose it. */
   async stopUsing(acct: string, byUser = true) {
     const u = this.using[acct]; if (!u) return;
+    const link = this.links.get(acct);
     delete this.using[acct]; this.d.ledger.kvSet("proxies", this.using); this.links.delete(acct);
     if (byUser) { this.optOut.add(acct); this.d.ledger.kvSet("relayOptOut", [...this.optOut]); }
-    await this.d.host.release(acct); this.sendSub(u.home); this.annotate(); this.d.changed();
+    await this.d.host.release(acct, link); this.sendSub(u.home); this.annotate(); this.d.changed(); // release only the relay: a login made on this device meanwhile keeps running
   }
   /** `peer` told us it removed this device: stop relaying through it (accounts go back to plain archives; scheduled messages then fail with a reason). */
   async removedBy(peer: string) {
@@ -372,7 +373,9 @@ export class Proxies {
         // Picked automatically before this device had a login of its own (e.g. a login copied here later): the relay then stayed for ever and the
         // account hung at "Connecting… via <device>" while its own, working login was never started. Use the own login instead (no remote logout).
         await this.stopUsing(acct, false);
-        try { await this.d.host.call("signIn", { accountId: acct }); } catch { /* the login prompt / error shows on the account */ }
+        // signed in here already (the user did it on this device: that is how the login got here): it is running, keep it. signIn would log it out
+        // again ("unlinked leftovers") and the account ended at "signed out". Only an own login that is not running yet (copied here) is started.
+        if (!this.d.host.connector(acct)) try { await this.d.host.call("signIn", { accountId: acct }); } catch { /* the login prompt / error shows on the account */ }
         try { (globalThis as any).__unimsgDiag?.log("relay-dropped", { account: acct, why: "own login on this device" }); } catch { /* log only */ }
         continue;
       }

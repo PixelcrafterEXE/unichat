@@ -15,7 +15,7 @@ const mk = () => {
   const w: World = { calls: [], sent: [], prof: { displayName: "Real Name", about: "hi" }, priv: { lastSeen: "everyone" } };
   const f: ProviderFactory = { name: "relayfake", displayName: "RelayFake", login: "qr", capabilities: NO_CAPABILITIES, create: () => ({
     capabilities: CAPS,
-    async start(emit: (e: CoreEvent) => void) { w.emit = emit; emit({ type: "account", data: { id: "x", state: "connected" } }); }, async stop() {}, async logout() {}, async submitLogin() {},
+    async start(emit: (e: CoreEvent) => void) { w.emit = emit; emit({ type: "account", data: { id: "x", state: "connected" } }); }, async stop() { w.calls.push("stop"); }, async logout() { w.calls.push("logout"); }, async submitLogin() {},
     async spaces() { return []; }, async chats() { return [{ id: "c1", accountId: "", provider: "relayfake", kind: "dm", name: "Anna" } as unknown as Chat, ...[...(w.threads ?? [])].map((t) => ({ id: t, accountId: "", provider: "relayfake", kind: "dm", name: "A thread" }) as unknown as Chat)]; }, async members() { return []; },
     async history(chatId: string) { w.calls.push("history");
       if (chatId.startsWith("thread~")) return [{ id: "r1", chatId, sender: "Anna", senderId: "anna", text: "thread start", time: "2026-01-01T00:00:00Z", fromMe: false }, { id: "r2", chatId, sender: "Ben", senderId: "ben", text: "in the thread", time: "2026-01-01T00:01:00Z", fromMe: false }];
@@ -185,6 +185,20 @@ test("an account relayed automatically uses this device's own login once it has 
   await until(async () => { const a = await acct(B); return a?.state === "connected" && a?.via?.kind !== "relay"; }, "B runs its own login, not the relay", 15_000);
   assert.ok(!(B.svc as any).proxies.isProxy(ACCT), "no longer a proxy");
   void wb; await stop(A, B);
+});
+
+test("signing in on this device while the account is relayed: the new login keeps running (it was stopped and logged out again, ending at 'signed out')", async () => {
+  const { n: A } = await holder("Laptop"); const { n: B, w: wb } = await mirror("Phone");
+  await pairUp(A, B); await hasMirror(B); await allow(A, B, true);
+  await until(async () => (await acct(B))?.via?.kind === "relay", "B uses it through the holder", 15_000);
+  // the user signs in on the phone ("Sign in on this device"): a local connector starts, and its login lands here
+  await B.call("signIn", { accountId: ACCT }); const before = wb.calls.length;
+  mkdirSync(join(B.dir, "accounts", ACCT), { recursive: true }); writeFileSync(join(B.dir, "accounts", ACCT, "session.secret"), "OWN-SESSION");
+  await (B.svc as any).proxies.reconcile();
+  await new Promise((r) => setTimeout(r, 500));
+  const a = await acct(B); assert.equal(a?.state, "connected", "still running"); assert.notEqual(a?.via?.kind, "relay");
+  assert.ok(!wb.calls.includes("logout"), "the new login was not logged out"); assert.ok(!wb.calls.slice(before).includes("stop"), "and not stopped by dropping the relay");
+  await stop(A, B);
 });
 
 test("prompt answers are remembered per device and account: 'Don't allow' sticks, revoking stops sending at once, allowing again resumes, forgetting asks again", async () => {
