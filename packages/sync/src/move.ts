@@ -12,6 +12,11 @@
 //   wiping    (only now: stop + wipe the session here, no remote logout)
 //   done      --mv-ack-->                               (staging already gone)
 //
+// A dropped connection while the login or the history is on its way does not end the transfer: both sides keep what they have for
+// `resumeMs` (15 min) and, once the devices see each other again, the source asks where to go on (mv-resume). The target answers with what
+// it holds (mv-rkeys* = the history files it already has, then mv-resumed{staged}); the login is resent only if it was not staged yet, the
+// history rows are resent (merging them is idempotent) and files the target already holds are only named (mv-hskip). A restart still ends it.
+//
 // Ownership: the source owns the account until the target has durably recorded "owned". The source wipes only after it has SEEN that fact
 // (mv-done{ok} or mv-state{owned}), exactly once (record "wiping" -> "done"). Anything that goes wrong before the target is "owned" rolls the
 // target back and leaves the source untouched. If the answer is lost after the target committed, the source stays in "committing" and asks
@@ -23,8 +28,8 @@ import type { SyncHostApi } from "@unimsg/core";
 
 export const MOVE_VERSION = 1;
 /** Mutable for tests. */
-export const MOVE_LIMITS = { bytes: 512 * 1024 * 1024, files: 4096, file: 128 * 1024 * 1024, chunk: 192 * 1024 };
-export interface MoveOptions { approvalMs?: number; stepMs?: number; commitMs?: number; settleMs?: number; maxPrepares?: number; windowMs?: number; tamper?: (m: { tid: string; f: number; i: number; d: Buffer }) => Buffer | undefined;
+export const MOVE_LIMITS = { bytes: 512 * 1024 * 1024, files: 4096, file: 128 * 1024 * 1024, chunk: 320 * 1024 }; // 320 KiB = ~437 KiB of base64: under the channel's 512 KiB frame
+export interface MoveOptions { approvalMs?: number; stepMs?: number; /** how long a transfer waits for a dropped connection to come back (0: fail at once) */ resumeMs?: number; commitMs?: number; settleMs?: number; maxPrepares?: number; windowMs?: number; tamper?: (m: { tid: string; f: number; i: number; d: Buffer }) => Buffer | undefined;
   /** TESTS ONLY: called before every move frame is sent / after one arrives (may close the session or delay). */
   hook?: (e: { dir: "send" | "recv"; t: string; tid: string }) => void | "drop" | Promise<void | "drop"> }
 
@@ -36,7 +41,7 @@ export interface MoveRec {
   tid: string; role: "out" | "in"; peer: string; peerName: string; acct: string; provider: string; label: string; state: OutState | InState;
   files: number; bytes: number; at: number; updated: number; reason?: string; wipeError?: string; batch?: Batch; kind?: "history"; history?: { media: boolean; removeAfter: boolean }; hist?: { m: number; f: number; b: number }; histFailed?: boolean; removeError?: string; /** target: who declined / why it ended */ by?: "me" | "them";
 }
-export interface MoveView extends MoveRec { from: string; to: string; done: number; total: number; histDone?: { m: number; f: number }; stage?: "login" | "history"; phase: "queued" | "confirm" | "waiting" | "sending" | "finishing" | "done" | "failed"; error?: string }
+export interface MoveView extends MoveRec { from: string; to: string; done: number; total: number; /** the connection dropped; it continues when the devices see each other again */ reconnecting?: boolean; histDone?: { m: number; f: number }; stage?: "login" | "history"; phase: "queued" | "confirm" | "waiting" | "sending" | "finishing" | "done" | "failed"; error?: string }
 
 export interface MoveDeps {
   host: SyncHostApi; kv: { get<T>(k: string): T | undefined; set(k: string, v: unknown): void };
@@ -57,6 +62,10 @@ const sha = (b: Buffer | string) => createHash("sha256").update(b).digest("hex")
 const manifestHash = (files: { rel: string; size: number; sha: string }[]) => sha(JSON.stringify(files.map((f) => [f.rel, f.size, f.sha])));
 const errmsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 class Cancelled extends Error { constructor(msg: string, public by: "me" | "them" = "them") { super(msg); } }
+/** the session to the other device went away mid-transfer: resumable */
+class Dropped extends Error { constructor() { super("The connection to the other device was lost."); } }
+const fileKey = (chatId: string, messageId: string, attId: string) => JSON.stringify([chatId, messageId, attId]);
+const RESUME_MS = 15 * 60_000;
 
 /** Staging area: sealed (AES-256-GCM with the install's seal key) next to sync.db, or in memory when there is no directory. Never in the ledger. */
 export class Stage {
@@ -84,7 +93,11 @@ export function sweepStages(dir: string | undefined, keep: Set<string>) {
 
 interface Live {
   rec: MoveRec; q: any[]; waiter?: { kinds: string[]; ok(x: any): void; fail(e: Error): void; timer: ReturnType<typeof setTimeout> }; timer?: ReturnType<typeof setTimeout>; cancelled?: Cancelled;
-  hm: number; hf: number; inHistory?: boolean; histOk?: boolean; hist?: { m: number; f: number; cur?: { chatId: string; messageId: string; attId: string; mime: string; name?: string; size: number; sha: string; next: number; chunks: Buffer[]; got: number; h: ReturnType<typeof createHash> } }; hq: Promise<void>;
+  hm: number; hf: number; inHistory?: boolean; histOk?: boolean;
+  /** connection lost: since when; `pause` is the source waiting for the peer to come back */ dropped?: number; pause?: { ok(): void; fail(e: Error): void };
+  /** target: history files complete in this transfer (kept across resumes), their bytes; may the history begin again */ gotKeys?: Set<string>; gotFileBytes?: number; rehist?: boolean;
+  /** source: what the target already holds, collected from mv-rkeys */ rkeys?: Set<string>;
+  /** speed log: bytes since the last line, when it was, ms spent sending (source) / handling frames (target) */ st?: { t: number; b: number; busy: number; total: number; t0: number }; hist?: { m: number; f: number; cur?: { chatId: string; messageId: string; attId: string; mime: string; name?: string; size: number; sha: string; next: number; chunks: Buffer[]; got: number; h: ReturnType<typeof createHash> } }; hq: Promise<void>;
   // source
   bundle?: { files: { rel: string; data: Buffer; sha: string }[] }; sentBytes: number;
   // target
@@ -102,7 +115,16 @@ export class MoveService {
     sweepStages(this.d.dir, new Set());
   }
   private o() { return this.d.opts; }
-  private async tx(peer: string, msg: any) { if ((await this.o().hook?.({ dir: "send", t: msg.t, tid: msg.tid })) === "drop") return; return this.d.send(peer, msg); }
+  private async tx(peer: string, msg: any) { if ((await this.o().hook?.({ dir: "send", t: msg.t, tid: msg.tid })) === "drop") return; try { return await this.d.send(peer, msg); } catch { throw new Dropped(); } }
+  private resumeMs() { return this.o().resumeMs ?? RESUME_MS; }
+  /** Speed log (one line per 15 s and one at the end, no names or content): how fast, and whether this side was busy or waiting for the other. */
+  private stat(l: Live, bytes: number, busyMs: number, end = false) {
+    const now = this.d.now(), s = (l.st ??= { t: now, b: 0, busy: 0, total: 0, t0: now }); s.b += bytes; s.busy += busyMs; s.total += bytes;
+    if (!end && now - s.t < 15_000) return;
+    const dt = Math.max(1, now - s.t), r = l.rec;
+    console.log(`[move] ${r.role === "out" ? "send" : "recv"} ${r.tid.slice(0, 8)} ${l.inHistory ? "history" : "login"}${end ? " end" : ""}: ${(s.b / 1048576).toFixed(1)} MB in ${(dt / 1000).toFixed(0)} s = ${(s.b / 1048576 / (dt / 1000)).toFixed(2)} MB/s, ${r.role === "out" ? "waiting to send" : "busy handling"} ${Math.round((100 * s.busy) / dt)}%; total ${(s.total / 1048576).toFixed(1)} MB in ${((now - s.t0) / 1000).toFixed(0)} s`);
+    s.t = now; s.b = 0; s.busy = 0;
+  }
   private recs(): Record<string, MoveRec> { return this.d.kv.get<Record<string, MoveRec>>(KEY) ?? {}; }
   private save(r: MoveRec) {
     const all = this.recs(); r.updated = this.d.now(); all[r.tid] = r;
@@ -134,8 +156,10 @@ export class MoveService {
     else if (r.state === "sending" || r.state === "staging") phase = "sending";
     else if (r.state === "done" || r.state === "owned") phase = "done";
     else if (r.state === "failed" || r.state === "aborted") phase = "failed";
+    // the login is staged while the chat history still streams in: that is still receiving, with its own progress, not "finishing"
+    else if (l?.inHistory) phase = "sending";
     else phase = "finishing";
-    return { ...r, from, to, done, total, phase, error: phase === "failed" ? r.reason : undefined, ...(r.hist ? { histDone: { m: l?.hm ?? (phase === "done" ? r.hist.m : 0), f: l?.hf ?? (phase === "done" ? r.hist.f : 0) }, stage: (l?.inHistory ? "history" : "login") as "history" | "login" } : {}) };
+    return { ...r, from, to, done, total, phase, ...(l?.dropped && (phase === "sending" || phase === "finishing") ? { reconnecting: true } : {}), error: phase === "failed" ? r.reason : undefined, ...(r.hist ? { histDone: { m: l?.hm ?? (phase === "done" ? r.hist.m : 0), f: l?.hf ?? (phase === "done" ? r.hist.f : 0) }, stage: (l?.inHistory ? "history" : "login") as "history" | "login" } : {}) };
   }
 
   // ============================================================ source: start / cancel
@@ -225,7 +249,7 @@ export class MoveService {
     const r = l.rec; l.cancelled ??= why;
     if (r.role === "in" && ["asking", "staging", "staged"].includes(r.state)) { l.stage?.clear(); l.stage = undefined; l.cur = undefined; this.set(r, "aborted", why.by === "me" ? "Cancelled." : why.message); }
     else if (r.role === "out" && ["asking", "sending"].includes(r.state)) { if (l.bundle) l.bundle = undefined; this.set(r, "failed", why.by === "me" ? "Cancelled. Nothing changed." : why.message); }
-    clearTimeout(l.timer); l.waiter?.fail(why);
+    clearTimeout(l.timer); l.waiter?.fail(why); l.pause?.fail(why);
   }
 
   private async runOut(l: Live) {
@@ -236,25 +260,16 @@ export class MoveService {
       if (rep.ok !== true && rep.reason === "denied") this.stopBatch(r.batch?.id, REASONS.denied);
       if (rep.ok !== true) throw new Cancelled(REASONS[String(rep.reason)] ?? "The other device did not accept.", "them");
       this.set(r, "sending");
-      if (r.kind === "history") { await this.streamHistory(l); this.set(r, "done"); return; }
-      const files = l.bundle!.files;
-      await this.tx(r.peer, { t: "mv-begin", mv: MOVE_VERSION, tid: r.tid, files: files.map((f) => ({ rel: f.rel, size: f.data.length, sha: f.sha })) });
-      for (let f = 0; f < files.length; f++) {
-        const data = files[f].data; let i = 0;
-        for (let off = 0; off < data.length || (off === 0 && data.length === 0); off += MOVE_LIMITS.chunk, i++) {
-          if (l.cancelled) throw l.cancelled;
-          let part = data.subarray(off, Math.min(data.length, off + MOVE_LIMITS.chunk));
-          if (o.tamper) part = o.tamper({ tid: r.tid, f, i, d: Buffer.from(part) }) ?? part;
-          await this.tx(r.peer, { t: "mv-chunk", mv: MOVE_VERSION, tid: r.tid, f, i, d: part.toString("base64") });
-          l.sentBytes += part.length; this.d.changed();
-          if (data.length === 0) break;
-        }
+      // the body: the login (unless the target already staged it) and the history; a dropped connection waits and goes on where the target is
+      let staged = false;
+      for (;;) {
+        try {
+          if (r.kind !== "history" && !staged) await this.sendLogin(l);
+          if (r.history) await this.streamHistory(l);
+          break;
+        } catch (e) { staged = await this.recover(l, e); }
       }
-      await this.tx(r.peer, { t: "mv-end", mv: MOVE_VERSION, tid: r.tid, manifest: manifestHash(files.map((f) => ({ rel: f.rel, size: f.data.length, sha: f.sha }))) });
-      const st = await this.wait(l, ["mv-staged"], step);
-      if (st.ok !== true) throw new Cancelled(st.error ? String(st.error).slice(0, 200) : "The other device could not store the login.", "them");
-      if (l.cancelled) throw l.cancelled;
-      if (r.history) await this.streamHistory(l); // the archive first: the login is committed (and the source wiped) only after the history arrived complete
+      if (r.kind === "history") { this.set(r, "done"); return; }
       if (l.cancelled) throw l.cancelled;
       // POINT OF NO RETURN for cancelling: from the moment mv-commit may reach the target, only the target's answer decides who owns the account.
       l.bundle = undefined; this.set(r, "committing");
@@ -263,27 +278,85 @@ export class MoveService {
     } catch (e) {
       if (r.state === "committing") { this.d.changed(); return; } // outcome unknown: resolved by mv-done / mv-query on reconnect
       if (l.inHistory) { r.histFailed = true; l.inHistory = false; }
-      const why = e instanceof Cancelled ? e : new Cancelled(this.d.online(r.peer) ? errmsg(e) : "The connection to the other device was lost. Nothing changed.", "them");
+      const why = e instanceof Cancelled ? e : new Cancelled(e instanceof Dropped || !this.d.online(r.peer) ? "The connection to the other device was lost. Nothing changed." : errmsg(e), "them");
       if (!(e instanceof Cancelled && e.by === "them")) void this.tx(r.peer, { t: "mv-cancel", mv: MOVE_VERSION, tid: r.tid }).catch(() => {});
       this.end(l, why);
     }
   }
+  /** Source: the login files, ending when the target has staged them (verified). */
+  private async sendLogin(l: Live) {
+    const r = l.rec, o = this.o(), step = o.stepMs ?? 60_000;
+    l.sentBytes = 0;
+    const files = l.bundle!.files;
+    await this.tx(r.peer, { t: "mv-begin", mv: MOVE_VERSION, tid: r.tid, files: files.map((f) => ({ rel: f.rel, size: f.data.length, sha: f.sha })) });
+    for (let f = 0; f < files.length; f++) {
+      const data = files[f].data; let i = 0;
+      for (let off = 0; off < data.length || (off === 0 && data.length === 0); off += MOVE_LIMITS.chunk, i++) {
+        if (l.cancelled) throw l.cancelled; if (l.dropped) throw new Dropped();
+        let part = data.subarray(off, Math.min(data.length, off + MOVE_LIMITS.chunk));
+        if (o.tamper) part = o.tamper({ tid: r.tid, f, i, d: Buffer.from(part) }) ?? part;
+        await this.tx(r.peer, { t: "mv-chunk", mv: MOVE_VERSION, tid: r.tid, f, i, d: part.toString("base64") });
+        l.sentBytes += part.length; this.d.changed();
+        if (data.length === 0) break;
+      }
+    }
+    await this.tx(r.peer, { t: "mv-end", mv: MOVE_VERSION, tid: r.tid, manifest: manifestHash(files.map((f) => ({ rel: f.rel, size: f.data.length, sha: f.sha }))) });
+    const st = await this.wait(l, ["mv-staged"], step);
+    if (st.ok !== true) throw new Cancelled(st.error ? String(st.error).slice(0, 200) : "The other device could not store the login.", "them");
+    if (l.cancelled) throw l.cancelled;
+  }
+  /** Source: after a drop, wait for the other device (up to resumeMs) and ask where to go on. Returns whether the login is staged there.
+   *  Anything that is not a drop (a refusal, a damaged file, a cancel) is not retried. */
+  private async recover(l: Live, e0: unknown): Promise<boolean> {
+    const r = l.rec, step = this.o().stepMs ?? 60_000;
+    let e = e0;
+    for (;;) {
+      if (l.cancelled) throw l.cancelled;
+      if (!(e instanceof Dropped) || this.resumeMs() <= 0) throw e;
+      l.dropped ??= this.d.now(); l.inHistory = false; this.d.changed();
+      try {
+        await this.awaitPeer(l);
+        l.q = []; l.rkeys = new Set();
+        await this.tx(r.peer, { t: "mv-resume", mv: MOVE_VERSION, tid: r.tid });
+        const a = await this.wait(l, ["mv-resumed"], step);
+        if (a.ok !== true) throw new Cancelled(a.error ? String(a.error).slice(0, 200) : "The other device could not go on with the transfer. Nothing changed.", "them");
+        l.dropped = undefined; this.d.changed();
+        return a.staged === true;
+      } catch (e2) { e = e2 instanceof Error && /did not answer in time/.test(e2.message) && !this.d.online(r.peer) ? new Dropped() : e2; }
+    }
+  }
+  /** Source: resolves when the other device is connected again; fails when it stays away longer than resumeMs (counted from the drop) or on cancel. */
+  private awaitPeer(l: Live): Promise<void> {
+    if (l.cancelled) return Promise.reject(l.cancelled);
+    if (this.d.online(l.rec.peer)) return Promise.resolve();
+    return new Promise((ok, fail) => {
+      const left = Math.max(0, (l.dropped ?? this.d.now()) + this.resumeMs() - this.d.now());
+      const t = setTimeout(() => { l.pause = undefined; fail(new Cancelled("The connection to the other device was lost for too long. Nothing changed.", "them")); }, left); t.unref?.();
+      l.pause = { ok: () => { clearTimeout(t); l.pause = undefined; ok(); }, fail: (e) => { clearTimeout(t); l.pause = undefined; fail(e); } };
+    });
+  }
   /** Source: stream the account's archive; resolves when the target confirmed it complete (mv-hdone). Any failure leaves the login untouched here. */
   private async streamHistory(l: Live) {
-    const r = l.rec, o = this.o(), step = o.stepMs ?? 60_000, media = r.history?.media === true; l.inHistory = true;
+    const r = l.rec, o = this.o(), step = o.stepMs ?? 60_000, media = r.history?.media === true, have = l.rkeys ?? new Set<string>(); l.inHistory = true;
+    l.sentBytes = r.kind === "history" ? 0 : r.bytes;
     await this.tx(r.peer, { t: "mv-hbegin", mv: MOVE_VERSION, tid: r.tid, media, m: r.hist?.m ?? 0, f: r.hist?.f ?? 0, b: r.hist?.b ?? 0, acct: r.acct, provider: r.provider, label: r.label });
     let i = 0, msgs = 0, files = 0;
     for await (const p of this.d.host.history.pieces(r.acct, media)) {
-      if (l.cancelled) throw l.cancelled;
-      if (p.kind === "rows") { await this.tx(r.peer, { t: "mv-hrows", mv: MOVE_VERSION, tid: r.tid, i: i++, rows: p.rows }); msgs += p.messages; l.hm = msgs; l.sentBytes += JSON.stringify(p.rows).length; }
+      if (l.cancelled) throw l.cancelled; if (l.dropped) throw new Dropped();
+      if (p.kind === "media" && have.has(fileKey(p.chatId, p.messageId, p.attId))) { // the target has it from before the drop: only name it
+        await this.tx(r.peer, { t: "mv-hskip", mv: MOVE_VERSION, tid: r.tid, i: i++, chatId: p.chatId, messageId: p.messageId, attId: p.attId });
+        files++; l.hf = files; l.sentBytes += p.data.length; this.d.changed(); continue;
+      }
+      if (p.kind === "rows") { const t0 = this.d.now(), n = JSON.stringify(p.rows).length; await this.tx(r.peer, { t: "mv-hrows", mv: MOVE_VERSION, tid: r.tid, i: i++, rows: p.rows }); msgs += p.messages; l.hm = msgs; l.sentBytes += n; this.stat(l, n, this.d.now() - t0); }
       else {
         const data = p.data, h = sha(data);
         await this.tx(r.peer, { t: "mv-hfile", mv: MOVE_VERSION, tid: r.tid, i: i++, chatId: p.chatId, messageId: p.messageId, attId: p.attId, mime: p.mime, name: p.name, size: data.length, sha: h });
-        let j = 0; for (let off = 0; off < data.length; off += MOVE_LIMITS.chunk, j++) { if (l.cancelled) throw l.cancelled; await this.tx(r.peer, { t: "mv-hchunk", mv: MOVE_VERSION, tid: r.tid, j, d: data.subarray(off, off + MOVE_LIMITS.chunk).toString("base64") }); l.sentBytes += Math.min(MOVE_LIMITS.chunk, data.length - off); }
+        let j = 0; for (let off = 0; off < data.length; off += MOVE_LIMITS.chunk, j++) { if (l.cancelled) throw l.cancelled; if (l.dropped) throw new Dropped(); const t0 = this.d.now(), n = Math.min(MOVE_LIMITS.chunk, data.length - off); await this.tx(r.peer, { t: "mv-hchunk", mv: MOVE_VERSION, tid: r.tid, j, d: data.subarray(off, off + MOVE_LIMITS.chunk).toString("base64") }); l.sentBytes += n; this.stat(l, n, this.d.now() - t0); }
         files++; l.hf = files;
       }
       this.d.changed();
     }
+    this.stat(l, 0, 0, true);
     await this.tx(r.peer, { t: "mv-hend", mv: MOVE_VERSION, tid: r.tid, m: msgs, f: files });
     const d = await this.wait(l, ["mv-hdone"], step);
     if (d.ok !== true) throw new Cancelled(d.error ? String(d.error).slice(0, 200) : "The other device could not store the chat history.", "them");
@@ -334,7 +407,8 @@ export class MoveService {
     if (!this.d.paired(peer) || typeof x.tid !== "string" || !TID.test(x.tid)) return true; // not a paired device / garbage: ignore, never act
     if (x.mv !== MOVE_VERSION) { if (x.t === "mv-prepare") void this.tx(peer, { t: "mv-reply", mv: MOVE_VERSION, tid: x.tid, ok: false, reason: "version" }).catch(() => {}); return true; }
     const fail = (e: unknown) => { if (typeof x.t === "string" && x.t.startsWith("mv-h")) void this.tx(peer, { t: "mv-hdone", mv: MOVE_VERSION, tid: x.tid, ok: false, error: errmsg(e).slice(0, 200) }).catch(() => {}); const l = this.live.get(x.tid); if (l && l.rec.peer === peer) { void this.tx(peer, { t: "mv-cancel", mv: MOVE_VERSION, tid: x.tid }).catch(() => {}); this.end(l, new Cancelled(errmsg(e), "them")); } };
-    try { const r = this.frame(peer, x); if (r instanceof Promise) return r.then(() => true, (e) => { fail(e); return true; }); } catch (e) { fail(e); }
+    const t0 = this.d.now(), timed = () => { const l = this.live.get(x.tid); if (l && l.rec.role === "in" && (x.t === "mv-hrows" || x.t === "mv-hchunk" || x.t === "mv-chunk")) this.stat(l, x.t === "mv-hrows" ? JSON.stringify(x.rows ?? []).length : Math.floor(String(x.d ?? "").length * 3 / 4), this.d.now() - t0); };
+    try { const r = this.frame(peer, x); if (r instanceof Promise) return r.then(() => { timed(); return true; }, (e) => { fail(e); return true; }); timed(); } catch (e) { fail(e); }
     return true;
   }
   private frame(peer: string, x: any): void | Promise<void> {
@@ -343,7 +417,10 @@ export class MoveService {
     if (x.t === "mv-query") return this.onQuery(peer, tid);
     if (!r || r.peer !== peer) return; // not ours: ignore
     switch (x.t) {
-      case "mv-reply": case "mv-staged": case "mv-hdone": if (r.role === "out" && l) { if (l.waiter && l.waiter.kinds.includes(x.t)) l.waiter.ok(x); else l.q.push(x); } return;
+      case "mv-rkeys": if (r.role === "out" && l && Array.isArray(x.keys)) { l.rkeys ??= new Set(); for (const k of x.keys.slice(0, 20_000)) if (typeof k === "string" && k.length < 2000) l.rkeys.add(k); } return;
+      case "mv-resume": return this.onResume(peer, l, r);
+      case "mv-hskip": return this.onHSkip(l, x);
+      case "mv-reply": case "mv-staged": case "mv-hdone": case "mv-resumed": if (r.role === "out" && l) { if (l.waiter && l.waiter.kinds.includes(x.t)) l.waiter.ok(x); else l.q.push(x); } return;
       case "mv-done": {
         if (r.role !== "out") return;
         if (x.ok === true) void this.finishOut(tid);
@@ -402,10 +479,10 @@ export class MoveService {
   private need(l: Live | undefined, state: InState): Live { if (!l || l.rec.role !== "in" || l.rec.state !== state) throw new Error("unexpected message"); return l; }
   // ---- history (target): applied as it arrives (merge, idempotent), verified by counts and per-file SHA-256; the login is installed only after mv-hend verified
   private onHBegin(l0: Live | undefined, x: any) {
-    const l = l0; if (!l || l.rec.role !== "in" || !l.rec.history || (l.rec.kind === "history" ? l.rec.state !== "staging" : l.rec.state !== "staged") || l.hist) throw new Error("unexpected message");
+    const l = l0; if (!l || l.rec.role !== "in" || !l.rec.history || (l.rec.kind === "history" ? l.rec.state !== "staging" : l.rec.state !== "staged") || (l.hist && !l.rehist)) throw new Error("unexpected message");
     const r = l.rec; if (typeof x.acct !== "string" || x.acct !== r.acct) throw new Error("History for another account.");
     this.d.host.history.ensureAccount(r.acct, r.provider, r.label);
-    l.hist = { m: 0, f: 0 }; l.hm = 0; l.hf = 0; l.inHistory = true; this.armIdle(l); this.d.changed();
+    l.hist = { m: 0, f: 0 }; l.hm = 0; l.hf = 0; l.inHistory = true; l.rehist = false; l.histOk = false; l.gotKeys ??= new Set(); l.gotFileBytes ??= 0; this.armIdle(l); this.d.changed();
   }
   private async onHRows(l0: Live | undefined, x: any) {
     const l = l0; if (!l?.hist || l.hist.cur || !Array.isArray(x.rows) || x.rows.length > 20_000) throw new Error("unexpected message");
@@ -429,11 +506,36 @@ export class MoveService {
     const c = l.hist!.cur!; if (c.h.digest("hex") !== c.sha) throw new Error("A history file arrived damaged (checksum mismatch). Nothing was moved.");
     this.d.host.history.applyMedia(l.rec.acct, { chatId: c.chatId, messageId: c.messageId, attId: c.attId, mime: c.mime, name: c.name, data: Buffer.concat(c.chunks) });
     l.hist!.cur = undefined; l.hist!.f++; l.hf = l.hist!.f;
+    (l.gotKeys ??= new Set()).add(fileKey(c.chatId, c.messageId, c.attId)); l.gotFileBytes = (l.gotFileBytes ?? 0) + c.size;
+  }
+  /** a file this device already received before the connection dropped: counted, not sent again */
+  private onHSkip(l0: Live | undefined, x: any) {
+    const l = l0; if (!l?.hist || l.hist.cur || l.rec.history?.media !== true) throw new Error("unexpected message");
+    if (!l.gotKeys?.has(fileKey(String(x.chatId), String(x.messageId), String(x.attId)))) throw new Error("A history file this device does not have was skipped. Nothing was moved.");
+    l.hist.f++; l.hf = l.hist.f; this.armIdle(l); this.d.changed();
+  }
+  /** Target: the source is back after a drop. Answer what is here; partial pieces are thrown away and come again. */
+  private async onResume(peer: string, l: Live | undefined, r: MoveRec) {
+    const no = (error: string) => void this.tx(peer, { t: "mv-resumed", mv: MOVE_VERSION, tid: r.tid, ok: false, error }).catch(() => {});
+    if (!l || r.role !== "in" || !["staging", "staged"].includes(r.state)) return no("This device no longer holds the transfer (it restarted or gave up). Nothing was installed.");
+    clearTimeout(l.timer); l.dropped = undefined;
+    if (r.state === "staging") { l.plan = undefined; l.cur = undefined; l.filesDone = 0; }
+    if (l.hist) { l.hist.cur = undefined; l.rehist = true; l.inHistory = false; }
+    const staged = r.state === "staged" && r.kind !== "history";
+    l.gotBytes = (staged ? r.bytes : 0) + (l.gotFileBytes ?? 0);
+    const keys = [...(l.gotKeys ?? [])];
+    for (let i = 0; i < keys.length;) { // pages well under the frame limit
+      const page: string[] = []; let size = 0;
+      while (i < keys.length && size < 200_000) { page.push(keys[i]); size += keys[i].length + 3; i++; }
+      await this.tx(peer, { t: "mv-rkeys", mv: MOVE_VERSION, tid: r.tid, keys: page });
+    }
+    await this.tx(peer, { t: "mv-resumed", mv: MOVE_VERSION, tid: r.tid, ok: true, staged });
+    this.armIdle(l); this.d.changed();
   }
   private onHEnd(l0: Live | undefined, x: any) {
     const l = l0; if (!l?.hist || l.hist.cur) throw new Error("The history transfer ended early. Nothing was moved.");
     if (x.m !== l.hist.m || x.f !== l.hist.f) throw new Error("The chat history is incomplete (counts differ). Nothing was moved.");
-    l.histOk = true; l.inHistory = false; this.armIdle(l);
+    this.stat(l, 0, 0, true); l.histOk = true; l.inHistory = false; this.armIdle(l);
     void this.tx(l.rec.peer, { t: "mv-hdone", mv: MOVE_VERSION, tid: l.rec.tid, ok: true }).catch(() => {});
     if (l.rec.kind === "history") this.set(l.rec, "owned"); // history only: nothing more to do
   }
@@ -508,11 +610,22 @@ export class MoveService {
   }
 
   // ============================================================ session life cycle
-  onUp(peer: string) { for (const r of Object.values(this.recs())) if (r.role === "out" && r.peer === peer && r.state === "committing") this.resolve(r.tid); }
+  onUp(peer: string) {
+    for (const r of Object.values(this.recs())) if (r.role === "out" && r.peer === peer && r.state === "committing") this.resolve(r.tid);
+    for (const l of this.live.values()) if (l.rec.peer === peer && l.rec.role === "out") l.pause?.ok(); // a paused transfer goes on
+  }
   onDown(peer: string) {
     for (const l of [...this.live.values()]) {
       const r = l.rec; if (r.peer !== peer) continue;
-      if (r.role === "out" && ["asking", "sending"].includes(r.state)) this.end(l, new Cancelled("The connection to the other device was lost. Nothing changed.", "them"));
+      const resumable = this.resumeMs() > 0;
+      if (r.role === "out" && r.state === "sending" && resumable) { l.dropped ??= this.d.now(); l.waiter?.fail(new Dropped()); this.d.changed(); } // runOut waits and resumes
+      else if (r.role === "out" && ["asking", "sending"].includes(r.state)) this.end(l, new Cancelled("The connection to the other device was lost. Nothing changed.", "them"));
+      else if (r.role === "in" && ["staging", "staged"].includes(r.state) && resumable) {
+        // keep what arrived; throw away the piece that was half way; give up if the source does not come back in time
+        l.dropped ??= this.d.now(); l.cur = undefined; if (l.hist) l.hist.cur = undefined;
+        clearTimeout(l.timer); l.timer = setTimeout(() => this.end(l, new Cancelled("The connection to the other device was lost for too long. Nothing was installed.", "them")), this.resumeMs()); l.timer.unref?.();
+        this.d.changed();
+      }
       else if (r.role === "in" && ["asking", "staging", "staged"].includes(r.state)) this.end(l, new Cancelled("The connection to the other device was lost. Nothing was installed.", "them"));
       // committing (either side) keeps going / waits for the answer
     }

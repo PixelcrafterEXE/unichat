@@ -188,6 +188,13 @@ public final class NodeBridge {
                     act.runOnUiThread(() -> { if (!WebLoginActivity.open(act, wp, r -> replyToUi(id, r))) failToUi(id, "A sign-in window is already open."); });
                     return true;
                 }
+                case "$keepScreenOn": { // {on}: while a move runs and UniChat is open. A visible app runs on all cores; with the screen off Android keeps
+                    // the backend on the small, slow ones (cpuset "moderate"), which made a transfer crawl.
+                    final boolean on = p.optBoolean("on", false); final android.app.Activity act = MainActivity.onScreen();
+                    if (act != null) act.runOnUiThread(() -> { if (on) act.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); else act.getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); });
+                    replyToUi(id, new JSONObject().put("ok", act != null));
+                    return true;
+                }
                 case "$notificationState":
                     replyToUi(id, new JSONObject().put("granted", MainActivity.notificationsGranted(c)).put("sdk", Build.VERSION.SDK_INT));
                     return true;
