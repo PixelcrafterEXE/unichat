@@ -146,17 +146,17 @@ test("disconnect at each step (prepare, transfer, commit sent, answer lost): exa
   }
 });
 
-test("lost ACK: the target committed, the source sees nothing for a while (both briefly live), then learns the result by asking and wipes exactly once", async () => {
+test("lost ACK: the target committed, the source sees nothing for a while (stopped for the hand-over, not wiped), then learns the result by asking and wipes exactly once", async () => {
   let drop = true;
   const A = await dev("A", true, { commitMs: 3000 }), B = await dev("B", false, { hook: (e) => (e.dir === "send" && (e.t === "mv-done" || e.t === "mv-state") && drop ? "drop" : undefined) });
   await pair2(A, B);
   const tid = await ok(A, B);
   await until(() => byTid(B, tid)?.state === "owned", "the target is the durable owner");
-  assert.equal(byTid(A, tid).state, "committing", "the source does not know yet"); assert.ok(hasFiles(A) && A.live() && B.live(), "both are live for a moment; the source did NOT wipe on its own");
+  assert.equal(byTid(A, tid).state, "committing", "the source does not know yet"); assert.ok(hasFiles(A) && !A.live() && B.live(), "the source stopped the account for the hand-over but did NOT wipe on its own");
   drop = false; // the network is back: the source asks (timer) and gets the binding answer
   await until(() => byTid(A, tid)?.state === "done", "resolved by the query", 20_000);
-  await settledOne("lost ack", A, B); assert.ok(!hasFiles(A) && hasFiles(B)); assert.equal(A.ctl.stopped, 1, "stopped exactly once");
-  await new Promise((r) => setTimeout(r, 800)); assert.equal(A.ctl.stopped, 1, "never wiped twice");
+  await settledOne("lost ack", A, B); assert.ok(!hasFiles(A) && hasFiles(B)); assert.equal(A.ctl.stopped, 1, "stopped exactly once (for the hand-over)");
+  await new Promise((r) => setTimeout(r, 800)); assert.equal(A.ctl.stopped, 1, "never wiped twice"); assert.equal(A.ctl.started, 1, "never started again");
 });
 
 test("a tampered chunk (bad checksum) stops the move: the target installs nothing, the source stays the owner", async () => {
@@ -174,7 +174,7 @@ test("the target cannot start the account: the move is rolled back, the source k
   B.ctl.failStart = true;
   const tid = await ok(A, B);
   await until(() => byTid(A, tid)?.phase === "failed" && byTid(B, tid)?.phase === "failed", "both end");
-  assert.match(byTid(A, tid).error, /refused/); assert.ok(A.live() && hasFiles(A) && A.ctl.stopped === 0, "the source never stopped");
+  assert.match(byTid(A, tid).error, /refused/); await until(() => A.live(), "the source runs the account again"); assert.ok(hasFiles(A) && A.ctl.stopped === 1, "stopped only for the hand-over, then started again");
   assert.ok(!B.live() && !hasFiles(B), "target rolled back: no files"); assert.equal(B.store.listAccounts().find((a) => a.id === ACC)?.status, "archived", "target is back to its read-only archive");
   assert.deepEqual(leaks(B.dir), []); await settledOne("start failed", A, B);
   // and it works afterwards with a fresh transfer id
@@ -396,6 +396,28 @@ test("history: a failure in the middle keeps the login on the source (nothing co
   assert.ok(liveOf(B, id) && !liveOf(A, id)); assert.equal(countMsgs(A, id), 3000, "the source still has the archive");
 });
 
+test("the login changes while the history streams (WhatsApp's keys do): the target installs a copy taken after the source stopped the account there", async () => {
+  const holder = {} as { A?: Dev; id?: string }; let begins = 0, liveAtFresh: boolean | undefined, changed = false;
+  const hook: MoveOptions["hook"] = (e) => {
+    if (e.dir !== "send") return;
+    if (e.t === "mv-hrows" && !changed) { changed = true; const d = join(holder.A!.dir, "accounts", holder.id!, "auth"); writeFileSync(join(d, "creds.json"), JSON.stringify({ k: "NEWER-KEYS" })); writeFileSync(join(d, "session-new.json"), "fresh session"); }
+    if (e.t === "mv-begin" && ++begins === 2) liveAtFresh = liveOf(holder.A!, holder.id!);
+  };
+  const { A, B, ids } = await histPair({ a: { hook }, msgs: 300 }); const id = ids[0]; holder.A = A; holder.id = id;
+  const r = await A.call("syncMoveStart", { accountId: id, deviceId: idOf(B), confirmed: true });
+  await finish(A, B, r.transferId); await until(() => byTid(A, r.transferId)?.phase === "done", "done", 20000);
+  assert.equal(begins, 2, "the login went again after the history"); assert.equal(liveAtFresh, false, "the account was stopped on the source before the fresh copy was taken");
+  const got = join(B.dir, "accounts", id, "auth");
+  assert.equal(JSON.parse(readFileSync(join(got, "creds.json"), "utf8")).k, "NEWER-KEYS"); assert.equal(readFileSync(join(got, "session-new.json"), "utf8"), "fresh session");
+  assert.equal(countMsgs(B, id), 300); assert.ok(liveOf(B, id) && !liveOf(A, id)); await settledOnly(A, B, id);
+});
+test("the target cannot start the account at the end: the source, stopped for the hand-over, runs it again", async () => {
+  const { A, B, ids } = await histPair({ msgs: 100 }); const id = ids[0]; B.ctl.failIds.add(id);
+  const r = await A.call("syncMoveStart", { accountId: id, deviceId: idOf(B), confirmed: true });
+  await finish(A, B, r.transferId); await until(() => byTid(A, r.transferId)?.phase === "failed", "failed", 20000);
+  await until(() => liveOf(A, id), "the source runs the account again"); assert.ok(!liveOf(B, id)); await settledOnly(A, B, id);
+  assert.ok(existsSync(join(A.dir, "accounts", id, "auth", "creds.json")), "nothing wiped");
+});
 test("resume: the connection drops in the middle of the history files; after the reconnect it goes on, the files already there are only named, and the result is complete", async () => {
   let n = 0, fired = false, skipped = 0, begins = 0, resent = 0; const holder = {} as { A?: Dev; B?: Dev };
   const hook: MoveOptions["hook"] = (e) => {

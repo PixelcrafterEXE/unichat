@@ -47,6 +47,9 @@ export interface SyncHostApi {
   provider(name: string): Pick<ProviderFactory, "exportSession" | "importSession" | "name" | "displayName" | "capabilities"> | undefined;
   /** Device-to-device move, source side: the account's session as portable files (does not change anything). */
   moveCollect(accountId: string): Promise<{ provider: string; label: string; files: { rel: string; data: Buffer }[] }>;
+  /** Device-to-device move, source side: stop the account's own connector here (no logout) so its login stops changing before it is taken
+   *  for the hand-over. Returns how to start it again (the move failed), or undefined when nothing was running. */
+  movePause?(accountId: string): Promise<(() => Promise<void>) | undefined>;
   /** Device-to-device move, target side: install the files, start the account. All or nothing: on any failure the previous state is restored and this throws. */
   moveInstall(accountId: string, provider: string, label: string, files: { rel: string; data: Uint8Array }[], o?: { settleMs?: number }): Promise<void>;
   /** The account's archive (see history.ts): estimate, stream, apply (merge), and remove locally. */
@@ -281,6 +284,7 @@ export class Hub {
       provider: (n) => this.factories.get(n),
       history: { ensureAccount: (a, p, l) => { if (!this.store.listAccounts().some((x) => x.id === a)) { this.store.putAccount({ id: a, provider: p, label: l, status: "archived" }); void this.reloadFromStore(); } }, estimate: (a, m) => historyEstimate({ store: this.store, media: this.media }, a, m), pieces: (a, m) => historyPieces({ store: this.store, media: this.media }, a, m), applyRows: (a, r) => applyHistoryRows({ store: this.store, media: this.media }, a, r), applyMedia: (a, p) => applyHistoryMedia({ store: this.store, media: this.media }, a, p), remove: (a) => { removeHistory({ store: this.store, media: this.media }, a); this.cacheSig.delete(a); this.emit("chats-changed", { accountId: a }); } },
       moveCollect: (id) => this.backup.collectSession(id), moveInstall: (id, p, l, f, o) => this.moveInstall(id, p, l, f, o),
+      movePause: (id) => this.movePause(id),
     }));
   }
   /** Device sync "proxy account": attach a connector that forwards to another device. The account must exist here (as an archive) and must not be linked locally. */
@@ -307,6 +311,20 @@ export class Hub {
     for (const a of this.store.listAccounts()) { const have = this.accounts.get(a.id); if (!have) this.accounts.set(a.id, { info: this.infoFor(a.id, a.provider, a.label, "signed-out") }); else have.info.label = a.label; } // a rename synced from another device
     this.mesh.load(this.store.listMeshGroups()); this.loadMerges(); this.reloadAliases(); this.cacheSig.clear(); if (o.search !== false) { this.activity.clear(); void this.searchIndex.rebuild(); }
     this.changed(); this.emit("accounts-changed", {});
+  }
+  /** Move source: stop the connector without logout until the move ends; the returned function starts it again (the move did not happen). */
+  private async movePause(id: string): Promise<(() => Promise<void>) | undefined> {
+    const a = this.accounts.get(id); if (!a?.conn) return undefined;
+    const conn = a.conn, { provider, label } = a.info;
+    await conn.stop().catch(() => {}); if (a.conn === conn) a.conn = undefined;
+    await new Promise((ok) => setTimeout(ok, 250)); // key writes the library started before the stop land on disk
+    a.info.state = "connecting"; this.refreshCaps(a); this.emit("account", { id, state: "connecting" });
+    this.diag.log("connector-pause", { account: id });
+    return async () => {
+      const now = this.accounts.get(id); if (now?.conn || !this.store.listAccounts().some((x) => x.id === id && x.status !== "archived")) return; // signed in again meanwhile, or gone
+      try { const info = await this.startAccount(id, provider, label); this.emit("account", { id, state: info.state }); }
+      catch { this.emit("account", { id, state: "disconnected" }); }
+    };
   }
   /** One-account transfer: stop WITHOUT remote logout (the session now lives elsewhere), wipe local session material, keep the archive. */
   private async moveAwayAccount(id: string) {

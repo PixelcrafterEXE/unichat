@@ -97,6 +97,7 @@ export function sweepStages(dir: string | undefined, keep: Set<string>) {
 interface Live {
   rec: MoveRec; q: any[]; waiter?: { kinds: string[]; ok(x: any): void; fail(e: Error): void; timer: ReturnType<typeof setTimeout> }; timer?: ReturnType<typeof setTimeout>; cancelled?: Cancelled;
   hm: number; hf: number; inHistory?: boolean; histOk?: boolean;
+  /** source: the account's connector here is stopped for the hand-over; this starts it again if the move does not happen */ unpause?: () => Promise<void>; paused?: boolean;
   /** connection lost: since when; `pause` is the source waiting for the peer to come back */ dropped?: number; pause?: { ok(): void; fail(e: Error): void };
   /** target: history files complete in this transfer (kept across resumes), their bytes; may the history begin again */ gotKeys?: Set<string>; gotFileBytes?: number; rehist?: boolean;
   /** source: what the target already holds, collected from mv-rkeys */ rkeys?: Set<string>; keysSaved?: number;
@@ -279,7 +280,7 @@ export class MoveService {
     if (this.disposed) { clearTimeout(l.timer); return; }
     const r = l.rec; l.cancelled ??= why;
     if (r.role === "in" && ["asking", "staging", "staged"].includes(r.state)) { l.stage?.clear(); l.stage = undefined; l.cur = undefined; this.set(r, "aborted", why.by === "me" ? "Cancelled." : why.message); }
-    else if (r.role === "out" && ["asking", "sending"].includes(r.state)) { if (l.bundle) l.bundle = undefined; this.set(r, "failed", why.by === "me" ? "Cancelled. Nothing changed." : why.message); }
+    else if (r.role === "out" && ["asking", "sending"].includes(r.state)) { if (l.bundle) l.bundle = undefined; this.set(r, "failed", why.by === "me" ? "Cancelled. Nothing changed." : why.message); this.unpause(l); }
     clearTimeout(l.timer); l.waiter?.fail(why); l.pause?.fail(why);
   }
 
@@ -297,6 +298,7 @@ export class MoveService {
         try {
           if (r.kind !== "history" && !staged) await this.sendLogin(l);
           if (r.history) await this.streamHistory(l);
+          if (r.kind !== "history") await this.refreshLogin(l);
           break;
         } catch (e) { staged = await this.recover(l, e); }
       }
@@ -317,9 +319,9 @@ export class MoveService {
   /** Source: the login files, ending when the target has staged them (verified). */
   private async sendLogin(l: Live) {
     const r = l.rec, o = this.o(), step = o.stepMs ?? 60_000;
-    l.sentBytes = 0;
     const files = l.bundle!.files;
-    await this.tx(r.peer, { t: "mv-begin", mv: MOVE_VERSION, tid: r.tid, files: files.map((f) => ({ rel: f.rel, size: f.data.length, sha: f.sha })) });
+    l.sentBytes = l.paused ? Math.max(0, l.sentBytes - files.reduce((n, f) => n + f.data.length, 0)) : 0; // the fresh copy at the end: the bar stays where it is
+    await this.tx(r.peer, { t: "mv-begin", mv: MOVE_VERSION, tid: r.tid, files: files.map((f) => ({ rel: f.rel, size: f.data.length, sha: f.sha })), ...(l.paused ? { fresh: true } : {}) });
     for (let f = 0; f < files.length; f++) {
       const data = files[f].data; let i = 0;
       for (let off = 0; off < data.length || (off === 0 && data.length === 0); off += MOVE_LIMITS.chunk, i++) {
@@ -336,6 +338,22 @@ export class MoveService {
     if (st.ok !== true) throw new Cancelled(st.error ? String(st.error).slice(0, 200) : "The other device could not store the login.", "them");
     if (l.cancelled) throw l.cancelled;
   }
+  /** Source, just before the hand-over: stop the account here and take its login again. The copy sent first goes stale while the connector
+   *  runs on (a Signal-based login such as WhatsApp's changes its keys with every message; an old copy sends "bad-request" and cannot decrypt).
+   *  From here until the outcome the account is not used on this device; `unpause` starts it again if the move fails. */
+  private async refreshLogin(l: Live) {
+    const r = l.rec, desc = (fs: { rel: string; data: Buffer; sha: string }[]) => fs.map((f) => ({ rel: f.rel, size: f.data.length, sha: f.sha }));
+    if (!l.paused) { l.paused = true; l.unpause = await this.d.host.movePause?.(r.acct); }
+    if (l.cancelled) throw l.cancelled;
+    const b = await this.d.host.moveCollect(r.acct), files = b.files.map((f) => ({ rel: f.rel, data: f.data, sha: sha(f.data) })), bytes = files.reduce((n, f) => n + f.data.length, 0);
+    if (!files.length) throw new Error("This account has no login that can be moved.");
+    if (files.length > MOVE_LIMITS.files || bytes > MOVE_LIMITS.bytes || files.some((f) => f.data.length > MOVE_LIMITS.file || unsafeRel(f.rel))) throw new Error("This login is too large to move this way.");
+    if (l.bundle && manifestHash(desc(files)) === manifestHash(desc(l.bundle.files))) return; // nothing changed since it was sent
+    l.bundle = { files }; r.files = files.length; r.bytes = bytes; this.save(r);
+    await this.sendLogin(l);
+  }
+  /** Source: the move did not happen: the account runs here again. */
+  private unpause(l: Live | undefined) { const u = l?.unpause; if (!l || !u) return; l.unpause = undefined; l.paused = false; void u().catch(() => {}); }
   /** Source: after a drop, wait for the other device (up to resumeMs) and ask where to go on. Returns whether the login is staged there.
    *  Anything that is not a drop (a refusal, a damaged file, a cancel) is not retried. */
   private async recover(l: Live, e0: unknown): Promise<boolean> {
@@ -461,13 +479,13 @@ export class MoveService {
       case "mv-done": {
         if (r.role !== "out") return;
         if (x.ok === true) void this.finishOut(tid);
-        else if (r.state === "committing") { this.set(r, "failed", x.error ? String(x.error).slice(0, 200) : "The other device could not start the account. Nothing changed here."); }
+        else if (r.state === "committing") { this.set(r, "failed", x.error ? String(x.error).slice(0, 200) : "The other device could not start the account. Nothing changed here."); this.unpause(l); }
         return;
       }
       case "mv-state": {
         if (r.role !== "out" || r.state !== "committing") return;
         if (x.state === "owned") void this.finishOut(tid);
-        else if (x.state === "not-owner") this.set(r, "failed", "The other device did not take over the account. Nothing changed here.");
+        else if (x.state === "not-owner") { this.set(r, "failed", "The other device did not take over the account. Nothing changed here."); this.unpause(l); }
         return;
       }
       case "mv-cancel": if (l) this.end(l, new Cancelled(r.role === "out" ? "The other device cancelled." : "The other device cancelled. Nothing was installed.")); return;
@@ -579,15 +597,19 @@ export class MoveService {
     if (l.rec.kind === "history") this.set(l.rec, "owned"); // history only: nothing more to do
   }
   private onBegin(l0: Live | undefined, x: any) {
+    const fresh = x.fresh === true;
+    // a fresh copy of the login right before the hand-over (the source stopped the account): it replaces the one staged at the start
+    if (fresh && l0?.rec.role === "in" && l0.rec.state === "staged" && !l0.inHistory) { l0.plan = undefined; l0.cur = undefined; this.set(l0.rec, "staging"); }
     const l = this.need(l0, "staging"); if (l.plan) throw new Error("unexpected message");
     const r = l.rec, plan = x.files;
-    if (!Array.isArray(plan) || plan.length !== r.files) throw new Error("The file list does not match what was announced.");
+    if (!Array.isArray(plan) || plan.length > MOVE_LIMITS.files || (!fresh && plan.length !== r.files)) throw new Error("The file list does not match what was announced.");
     let total = 0; const seen = new Set<string>();
     for (const f of plan) {
       if (unsafeRel(f?.rel) || seen.has(f.rel) || !Number.isInteger(f.size) || f.size < 0 || f.size > MOVE_LIMITS.file || typeof f.sha !== "string" || !/^[0-9a-f]{64}$/.test(f.sha)) throw new Error("The file list is not valid.");
       seen.add(f.rel); total += f.size;
     }
-    if (total !== r.bytes || total > MOVE_LIMITS.bytes) throw new Error("The size does not match what was announced.");
+    if ((!fresh && total !== r.bytes) || total > MOVE_LIMITS.bytes) throw new Error("The size does not match what was announced.");
+    if (fresh) { r.files = plan.length; r.bytes = total; this.save(r); l.gotBytes = Math.max(0, l.gotBytes - total); }
     l.plan = plan.map((f: any) => ({ rel: f.rel, size: f.size, sha: f.sha })); l.cur = undefined; l.filesDone = 0; this.armIdle(l);
     this.nextFile(l);
   }

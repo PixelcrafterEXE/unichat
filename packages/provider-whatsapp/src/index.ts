@@ -11,7 +11,7 @@ import { join } from "node:path";
 import makeWASocket, {
   ALL_WA_PATCH_NAMES, DisconnectReason, downloadHistory, S_WHATSAPP_NET, getHistoryMsg, processHistoryMessage, downloadContentFromMessage, generateMessageID, makeCacheableSignalKeyStore,
   generateWAMessage, generateWAMessageFromContent,
-  normalizeMessageContent, proto, useMultiFileAuthState,
+  normalizeMessageContent, proto, useMultiFileAuthState, jidDecode,
   type AnyMessageContent, type AuthenticationState, type Chat as WAChat, type Contact as WAContact,
   type GroupMetadata, type UserFacingSocketConfig, type WAMessage, type WAMessageKey, type WASocket,
 } from "@whiskeysockets/baileys";
@@ -144,10 +144,20 @@ const trace = (obj: unknown, msg?: string) => {
   const t = x.replace(/[0-9]{6,}(:\d+)?(@(s\.whatsapp\.net|lid|g\.us))/g, "<n>$2").replace(/0x[0-9a-f]+|[0-9a-f]{40,}/gi, "<hex>").slice(0, 1800);
   try { appendFileSync(join(homedir(), "unichat-build", "stanza.log"), `${new Date().toISOString()} ${msg ?? ""} ${t}\n`); } catch { /* ignore */ }
 };
+/** The shape of the last session fetch Baileys made (users numbered in order, device, address form): which devices a refused key request named. */
+let lastFetch = "";
+const fetchShape = (jids: unknown): string => {
+  if (!Array.isArray(jids)) return "?"; const users = new Map<string, number>();
+  return jids.slice(0, 40).map((j) => { const m = /^([^:@]+)(?::(\d+))?@(.+)$/.exec(String(j)); if (!m) return "bad"; if (!users.has(m[1]!)) users.set(m[1]!, users.size); return `u${users.get(m[1]!)}:${m[2] ?? "-"}@${m[3] === "lid" ? "lid" : m[3] === "s.whatsapp.net" ? "pn" : "other"}`; }).join(",") + (jids.length > 40 ? `,+${jids.length - 40}` : "");
+};
 const makeLogger = (onError: (msg: string) => void): Logger => {
   const l: Logger = {
     level: TRACE ? "trace" : "info", child: () => l,
-    trace(obj, msg) { if (TRACE) trace(obj, libMsg(obj, msg)); }, debug() {},
+    trace(obj, msg) { if (TRACE) trace(obj, libMsg(obj, msg)); },
+    debug(obj, msg) {
+      if (msg === "fetching sessions") lastFetch = fetchShape((obj as { jidsRequiringFetch?: unknown } | undefined)?.jidsRequiringFetch);
+      else if (msg === "sessions refused") console.warn(`[wa] WhatsApp refused the keys of [${fetchShape((obj as { refused?: unknown } | undefined)?.refused)}] of [${lastFetch}]: sent without them`); // patched assertSessions
+    },
     info(obj, msg) { if (!DEBUG) return; const m = libMsg(obj, msg); if (/sync|state|history|Online|Syncing|buffer/i.test(m)) dbg(`lib info: ${scrub(m)}`); },
     warn(obj, msg) { if (DEBUG) dbg(`lib warn: ${scrub(libMsg(obj, msg))}`); },
     error(obj, msg) {
@@ -2304,6 +2314,17 @@ class WhatsAppConnector implements Connector {
   }
 
   async send(chatId: string, msg: OutgoingMessage): Promise<Message> {
+    try { return await this.sendInner(chatId, msg); }
+    catch (e) {
+      // which request WhatsApp refused (library file:line), its code and the kind of chat: no numbers, no text
+      const err = e as Error & { data?: unknown; output?: { statusCode?: number } }, frames = (err.stack ?? "").split("\n").slice(1, 9).map((f) => /([\w.-]+\.js):(\d+)/.exec(f)?.slice(1, 3).join(":") ?? "").filter(Boolean).join(" < ");
+      const form = chatId.endsWith("@g.us") ? "group" : chatId.endsWith("@lid") ? "lid" : chatId.endsWith("@s.whatsapp.net") ? "pn" : "other";
+      const me = jidDecode(this.sock?.user?.id ?? "")?.device, meLid = jidDecode((this.sock?.user as { lid?: string } | undefined)?.lid ?? "")?.device;
+      console.warn(`[wa] send failed: ${scrub(err.message).slice(0, 80)} code=${typeof err.data === "number" ? err.data : err.output?.statusCode ?? "-"} chat=${form} me=${me ?? "-"}/${meLid ?? "-"} fetch=[${lastFetch}] at ${frames}`);
+      throw e;
+    }
+  }
+  private async sendInner(chatId: string, msg: OutgoingMessage): Promise<Message> {
     const sock = this.live();
     if (!isSupportedChat(chatId)) throw new Error("unsupported chat");
     if (msg.viewOnce && (msg.attachments?.length !== 1 || !/^(image|video)$/.test(msg.attachments[0]!.kind) || msg.attachments[0]!.gif)) throw new Error("View once works with one photo or video.");
