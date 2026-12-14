@@ -166,7 +166,7 @@ export function LoginModal({ prompt, onCancel }: { prompt: LoginPrompt; onCancel
     <Modal title={prompt.kind === "web" ? prompt.title : form ? (form.warning ? "Sign in" : form.title) : "Link device"} onClose={onCancel}>
       {form?.warning && <LoginWarningBox w={form.warning} />}
       {form?.warning && <p className="hint loginlead">{form.title}</p>}
-      {prompt.kind === "qr" && <><div className="qr"><Suspense fallback={<span className="spinner" aria-label="Loading QR code" />}><QRCodeSVG value={prompt.payload} size={220} marginSize={2} /></Suspense></div><p className="hint center">{prompt.hint ?? "Scan with the phone app"}</p><p className="hint center">Waiting for you to scan…</p></>}
+      {prompt.kind === "qr" && <QrLogin prompt={prompt} />}
       {prompt.kind === "web" && <WebLogin prompt={prompt} />}
       {prompt.kind === "link" && <><p className="hint">{prompt.hint}</p><a href={prompt.payload} target="_blank" rel="noreferrer">{prompt.payload}</a></>}
       {prompt.kind === "form" && (
@@ -186,16 +186,37 @@ export function LoginModal({ prompt, onCancel }: { prompt: LoginPrompt; onCancel
   );
 }
 
+/** Link by scanning a QR code or, where the network offers it (`phone`), by typing a pairing code into the phone instead. */
+function QrLogin({ prompt }: { prompt: Extract<LoginPrompt, { kind: "qr" }> }) {
+  const [byPhone, setByPhone] = useState(false), [num, setNum] = useState(""), [busy, setBusy] = useState(false), [err, setErr] = useState("");
+  const digits = num.replace(/[\s\-()./]/g, "").replace(/^\+/, "").replace(/^00/, "");
+  const send = async () => { setBusy(true); setErr(""); try { await core.call("submitLogin", { accountId: prompt.accountId, promptId: prompt.promptId, values: { phone: digits } }); } catch (e: any) { setErr(String(e?.message ?? e)); } finally { setBusy(false); } };
+  if (prompt.code) return (<div data-pairing>
+    {prompt.error && <div className="error" role="alert">{prompt.error}</div>}
+    <p className="pairingcode" data-code>{prompt.code.length === 8 ? prompt.code.slice(0, 4) + "-" + prompt.code.slice(4) : prompt.code}</p>
+    <p className="hint center">On your phone: WhatsApp › Linked devices › Link a device › Link with phone number instead, then type this code.</p>
+    <p className="hint center">Waiting for you to enter it…</p></div>);
+  if (byPhone) return (<form data-pairing onSubmit={(e) => { e.preventDefault(); if (/^\d{7,15}$/.test(digits) && !busy) void send(); }}>
+    {(err || prompt.error) && <div className="error" role="alert">{err || prompt.error}</div>}
+    <label>Phone number with country code<input name="phone" type="tel" autoComplete="tel" inputMode="tel" placeholder="+49 151 23456789" value={num} onChange={(e) => setNum(e.target.value)} autoFocus /></label>
+    <button className="primary" disabled={busy || !/^\d{7,15}$/.test(digits)}>{busy ? "Working…" : "Get a pairing code"}</button>
+    <button type="button" className="linkbtn" onClick={() => setByPhone(false)}>Scan a QR code instead</button></form>);
+  return (<>
+    {prompt.error && <div className="error" role="alert">{prompt.error}</div>}
+    <div className="qr"><Suspense fallback={<span className="spinner" aria-label="Loading QR code" />}><QRCodeSVG value={prompt.payload} size={220} marginSize={2} /></Suspense></div><p className="hint center">{prompt.hint ?? "Scan with the phone app"}</p><p className="hint center">Waiting for you to scan…</p>
+    {prompt.phone && <p className="center"><button type="button" className="linkbtn" data-act="byphone" onClick={() => setByPhone(true)}>Link with phone number instead</button></p>}</>);
+}
+
 /** Sign in on the network's own page: a window of the desktop app / phone; a browser tab cannot read another site's session, so there it can be pasted. */
 function WebLogin({ prompt }: { prompt: Extract<LoginPrompt, { kind: "web" }> }) {
   const [ok, setOk] = useState(!prompt.consent), [busy, setBusy] = useState(false), [err, setErr] = useState(""), [pasted, setPasted] = useState("");
   const w = window as any, shell = typeof w.unimsg?.webLogin === "function" ? "desktop" : w.UnimsgNative ? "android" : "";
   const run = async (f: () => Promise<any>) => { setBusy(true); setErr(""); try { const r = await f(); if (r?.error) setErr(r.error); } catch (e: any) { setErr(String(e?.message ?? e).replace(/^Error invoking remote method '[^']*': (Error: )?/, "")); } finally { setBusy(false); } };
-  const submit = (cookies: string, ua: string) => core.call("submitLogin", { accountId: prompt.accountId, promptId: prompt.promptId, values: { cookies, ua, consent: "true" } });
+  const submit = (cookies: string, ua: string, storage?: string) => core.call("submitLogin", { accountId: prompt.accountId, promptId: prompt.promptId, values: { cookies, ua, consent: "true", ...(storage ? { storage } : {}) } });
   const open = () => run(async () => {
     if (shell === "desktop") return w.unimsg.webLogin({ accountId: prompt.accountId, promptId: prompt.promptId, consent: true });
-    const r = await core.call("$webLogin", { title: prompt.title, url: prompt.url, hosts: prompt.hosts, cookieUrl: prompt.cookieUrl, cookies: prompt.cookies, needed: prompt.needed });
-    if (r?.cookies) await submit(JSON.stringify(r.cookies), String(r.ua ?? "")); else return r; });
+    const r = await core.call("$webLogin", { title: prompt.title, url: prompt.url, hosts: prompt.hosts, cookieUrl: prompt.cookieUrl, cookies: prompt.cookies, needed: prompt.needed, ...(prompt.storage?.length ? { storage: prompt.storage } : {}), ...(prompt.anyHost ? { anyHost: true } : {}) });
+    if (r?.cookies) await submit(JSON.stringify(r.cookies), String(r.ua ?? ""), r.storage ? JSON.stringify(r.storage) : undefined); else return r; });
   return (
     <div data-weblogin>
       {prompt.warning && <LoginWarningBox w={prompt.warning} />}

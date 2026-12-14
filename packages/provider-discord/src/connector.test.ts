@@ -51,7 +51,7 @@ test("login: warning text, mode + YES gate, bad token, success; token sealed 060
     assert.ok(p.warning.text.length < 300, "short warning");
     assert.equal(p.warning.severity, "danger");
     const chk = p.fields.find((x: any) => x.name === "confirm"); assert.equal(chk.type, "checkbox"); assert.equal(chk.required, true);
-    await assert.rejects(s.conn.submitLogin(p.promptId, { mode: "x", token: "bot-good", confirm: "" }), /bot.*user/);
+    await assert.rejects(s.conn.submitLogin(p.promptId, { mode: "x", token: "bot-good", confirm: "" }), /Bot.*My own account/);
     await assert.rejects(s.conn.submitLogin(p.promptId, { mode: "bot", token: "" }), /Paste the token/);
     await assert.rejects(s.conn.submitLogin(p.promptId, { mode: "user", token: "user-good", confirm: "" }), /tick the confirmation box/i);
     await assert.rejects(s.conn.submitLogin(p.promptId, { mode: "user", token: "user-good", confirm: "false" }), /tick the confirmation box/i);
@@ -69,6 +69,25 @@ test("login: warning text, mode + YES gate, bad token, success; token sealed 060
     await s.conn.logout();
     assert.ok(!existsSync(f)); assert.ok(!existsSync(FILE(s.dir, "discord-session.key")));
     await waitFor(() => s.fake.sessions.size === 0, 3000, "gateway closed");
+  } finally { await s.close(); }
+});
+
+test("login in a browser window: needs the confirmation, then the page's stored token signs in as the user", async () => {
+  const s = await setup(factory, { noSession: true });
+  try {
+    await waitFor(() => s.of("login").length > 0, 3000, "login prompt");
+    const p = s.of("login")[0]; assert.ok(p.fields[0].options.some((o: any) => o.value === "browser"));
+    await assert.rejects(s.conn.submitLogin(p.promptId, { mode: "browser", confirm: "false" }), /tick the confirmation box/i);
+    await s.conn.submitLogin(p.promptId, { mode: "browser", confirm: "true" });
+    const w = s.of("login")[1];
+    assert.equal(w.kind, "web"); assert.equal(w.url, "https://discord.com/login"); assert.deepEqual(w.storage, ["token"]); assert.deepEqual(w.needed, ["token"]); assert.ok(w.consent); assert.equal(w.warning.severity, "danger");
+    assert.equal(s.fake.log.length, 0, "nothing is sent to Discord before the window answers");
+    await assert.rejects(s.conn.submitLogin(w.promptId, { storage: "{}", cookies: "{}", consent: "true" }), /not a signed-in Discord session/);
+    await assert.rejects(s.conn.submitLogin(w.promptId, { storage: JSON.stringify({ token: '"user-nope"' }), cookies: "{}", consent: "true" }), /rejected this user token/);
+    await s.conn.submitLogin(w.promptId, { storage: JSON.stringify({ token: '"user-good"' }), cookies: "{}", ua: "UA", consent: "true" });
+    await waitFor(s.connected, 5000, "connected");
+    assert.equal(s.fake.reqs(/GET \/users\/@me$/).pop()!.headers.authorization, "user-good");
+    assert.ok(existsSync(FILE(s.dir, "discord-identity.json")), "user mode keeps its browser-like identity");
   } finally { await s.close(); }
 });
 

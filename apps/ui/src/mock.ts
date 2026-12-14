@@ -549,6 +549,7 @@ export function mockTransport() {
           if (c?.kind === "dm") return [{ id: c.id, name: c.name, handle: c.provider === "matrix" ? c.id.split(":").slice(1).join(":") : "+49 151 " + (1000 + (c.name.length * 137) % 9000), avatarUrl: undefined }];
           return membersOf(p.chatId); }
         // Android share sheet (issue #82): the fake backend only records what the UI handed over
+        case "$keepScreenOn": (globalThis as any).__keepScreenOn = !!p?.on; return { ok: true };
         case "$webLogin": (globalThis as any).__webLoginReq = p; return (globalThis as any).__webLoginAnswer ?? { canceled: true };
         case "$takeShare": { const r = (globalThis as any).__shareIn ?? null; (globalThis as any).__shareIn = undefined; return r; }
         case "$share": (globalThis as any).__lastShare = p; return { started: true };

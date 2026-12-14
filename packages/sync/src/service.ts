@@ -1044,7 +1044,10 @@ export class SyncService {
               if (!s.headDone && have.cursor === 0) { s.headDone = true; await this.sendHead(s); continue; }
               cls = "m"; rows = this.ledger.sinceClass(from, 400, true);
             }
-            if (!s.tot) s.tot = { g: this.ledger.countClass(Math.max(s.sentG, have.g!), false), m: this.ledger.countClass(from, true) };
+            // progress over the whole backlog: what the other device confirmed before (an earlier connection) counts as done, so a reconnect
+            // does not look like starting over
+            if (!s.tot) { const allG = this.ledger.countClass(0, false), allM = this.ledger.countClass(0, true), leftG = this.ledger.countClass(Math.max(s.sentG, have.g!), false), leftM = this.ledger.countClass(from, true);
+              s.tot = { g: allG, m: allM }; s.sg = Math.max(s.sg, allG - leftG); s.sm = Math.max(s.sm, allM - leftM); }
           } else { if (this.wantSnapshot(s)) { await this.sendSnapshot(s); continue; } rows = this.ledger.since(from, 400); }
           if (!rows.length) {
             this.setProgress(peer, { state: "idle", pending: 0 });

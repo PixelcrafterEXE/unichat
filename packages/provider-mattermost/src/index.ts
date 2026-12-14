@@ -26,10 +26,9 @@ interface Session { server: string; token: string; userId?: string; viaLogin?: b
 interface ClientConfig { [k: string]: string }
 
 const TITLE =
-  "Mattermost login. Enter the server (e.g. communicating.tuhh.de) and EITHER your login + password " +
-  "(leave the token empty) OR a token. If your organisation uses single sign-on (SAML / GitLab / Shibboleth) the password does not work: " +
-  "create a Personal Access Token (Profile > Security > Personal Access Tokens, if your admin allows it) or, after signing in with your browser, copy the " +
-  "value of the MMAUTHTOKEN cookie (browser developer tools > Storage/Application > Cookies) and paste it as the token.";
+  "Mattermost login. Enter the server (e.g. communicating.tuhh.de) and choose how to sign in. In the browser window you sign in on the server's own page, " +
+  "single sign-on (SAML / GitLab / Shibboleth / Microsoft) included; UniChat only keeps the session, never your password. With a password or a token " +
+  "(a Personal Access Token from Profile > Security, or the MMAUTHTOKEN cookie of a browser session) you sign in without a window.";
 
 const sleepers = new Set<() => void>();
 const sleep = (ms: number) => new Promise<void>((ok) => { const t = setTimeout(done, ms); function done() { clearTimeout(t); sleepers.delete(done); ok(); } sleepers.add(done); });
@@ -124,6 +123,10 @@ class MattermostConnector implements Connector {
       ? { accountId: this.accountId, promptId: id, kind: "form", title: "Mattermost asks for your two-factor (MFA) code.", fields: [{ name: "mfa", label: "MFA code", type: "code" }], ...(error ? { error } : {}) }
       : { accountId: this.accountId, promptId: id, kind: "form", title: TITLE, ...(error ? { error } : {}), fields: [
         { name: "server", label: "Server", type: "text", placeholder: "communicating.tuhh.de" },
+        { name: "method", label: "Sign in", type: "select", value: "browser", options: [
+          { value: "browser", label: "In a browser window (recommended, works with single sign-on)" },
+          { value: "password", label: "With username and password" },
+          { value: "token", label: "With an access token or MMAUTHTOKEN cookie" }] },
         { name: "login_id", label: "Username or email (password login)", type: "text" },
         { name: "password", label: "Password", type: "password" },
         { name: "token", label: "Access token or MMAUTHTOKEN cookie (instead of password)", type: "password" },
@@ -176,7 +179,9 @@ class MattermostConnector implements Connector {
       if (!code) throw new Error("Enter the MFA code.");
       return this.passwordLogin(p.server, p.loginId, p.password, code);
     }
+    if (promptId.startsWith("web-") && this.pendingWeb) return this.webLogin(this.pendingWeb, v);
     const server = normaliseServer(v.server ?? "");
+    if (v.method === "browser") return this.promptWeb(server);
     const token = (v.token ?? "").trim().replace(/^Bearer\s+/i, "").replace(/^MMAUTHTOKEN=/, "");
     const loginId = (v.login_id ?? "").trim(), password = v.password ?? "";
     if (!token && !(loginId && password)) throw new Error("Enter login name and password, or paste a token.");
@@ -194,6 +199,30 @@ class MattermostConnector implements Connector {
     if (cfg && cfg.EnableSignUpWithEmail !== "true" && cfg.EnableSignInWithEmail !== "true" && cfg.EnableSignInWithUsername !== "true" && cfg.EnableLdap !== "true")
       throw new Error("This server does not allow password login. " + this.ssoHint(cfg));
     return this.passwordLogin(server, loginId, password, undefined, cfg);
+  }
+
+  // ---------------------------------------------------------------- sign-in on the server's own page (desktop window / phone; LoginPrompt kind "web")
+  private pendingWeb?: string;
+  private promptWeb(server: string, error?: string) {
+    const u = new URL(server + "/");
+    if (u.protocol !== "https:" && !/^(localhost|127\.0\.0\.1|\[::1\])$/.test(u.hostname)) throw new Error("The browser sign-in needs an https:// server. Use a password or a token instead.");
+    this.pendingWeb = server;
+    const p: LoginPrompt = { accountId: this.accountId, promptId: `web-${++this.promptN}`, kind: "web", title: `Sign in to ${u.host}`, url: server + "/login", hosts: [u.hostname],
+      cookieUrl: server + "/", cookies: ["MMAUTHTOKEN", "MMUSERID"], needed: ["MMAUTHTOKEN"], anyHost: true, ...(error ? { error } : {}) };
+    this.emit({ type: "login", data: p });
+  }
+  private async webLogin(server: string, v: Record<string, string>): Promise<void> {
+    const raw = String(v.cookies ?? ""); let all: Record<string, unknown> = {};
+    try { const j = JSON.parse(raw); if (j && typeof j === "object" && !Array.isArray(j)) all = j; } catch { for (const p of raw.split(/;\s*/)) { const i = p.indexOf("="); if (i > 0) all[p.slice(0, i).trim()] = p.slice(i + 1).trim(); } }
+    const token = typeof all.MMAUTHTOKEN === "string" ? all.MMAUTHTOKEN.trim() : "";
+    if (!/^[\w.-]{4,300}$/.test(token)) throw new Error("That is not a signed-in Mattermost session. Finish signing in on the server's page first.");
+    const api = new Api(server, token);
+    let me: MmUser;
+    try { me = await api.get<MmUser>("/users/me"); }
+    catch (e) { if (e instanceof MmError && e.status === 401) throw new Error("The server did not accept this session. Please sign in again."); throw e; }
+    this.pendingWeb = undefined;
+    // a session of its own (the window's cookies are thrown away): signing out here ends it on the server too
+    return this.finish({ server, token, userId: me.id, viaLogin: true });
   }
 
   private async passwordLogin(server: string, loginId: string, password: string, mfa?: string, cfg?: ClientConfig): Promise<void> {

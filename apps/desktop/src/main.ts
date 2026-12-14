@@ -9,7 +9,7 @@ import { startBackend, DataKeyMismatchError, type KeyWrap } from "@unimsg/host";
 import { applyAutostart, HIDDEN_FLAG, type AutostartEnv } from "./autostart.js";
 import { createDialogs } from "./dialogs.js";
 import { createFileOpener } from "./openfile.js";
-import { createWebLogin, plainUa, type WebPrompt } from "./weblogin.js";
+import { createWebLogin, plainUa, storageScript, type WebPrompt } from "./weblogin.js";
 import { createSettingsStore, type SettingsStore } from "./settings.js";
 import { startFileLog } from "./log.js";
 import { appVersion, desktopAsset, readPackageType, replaceAppImage } from "./updater.js";
@@ -225,7 +225,11 @@ app.whenReady().then(async () => {
       lw.on("page-title-updated", (e) => e.preventDefault());
       lw.webContents.setWindowOpenHandler(({ url }) => { if (allowed(url)) void lw.loadURL(url).catch(() => {}); return { action: "deny" }; });
       for (const ev of ["will-navigate", "will-redirect"] as const) lw.webContents.on(ev as "will-navigate", (e, url) => { if (!allowed(url)) e.preventDefault(); });
-      return { ua, load: (u) => lw.loadURL(u), cookies: (u) => ses.cookies.get({ url: u }), closed: () => lw.isDestroyed(), onClosed: (f) => { lw.on("closed", f); }, close: async () => { if (!lw.isDestroyed()) lw.destroy(); await ses.clearStorageData(); } };
+      return { ua, load: (u) => lw.loadURL(u), cookies: (u) => ses.cookies.get({ url: u }),
+        // only while the page shown is the one whose storage is wanted: another site's page must not be read
+        storage: async (u, keys) => { if (lw.isDestroyed()) return {}; let here = ""; try { here = new URL(lw.webContents.getURL()).origin; } catch { return {}; }
+          if (here !== new URL(u).origin) return {}; const r = await lw.webContents.executeJavaScript(storageScript(keys), true); return r && typeof r === "object" ? r as Record<string, string> : {}; },
+        closed: () => lw.isDestroyed(), onClosed: (f) => { lw.on("closed", f); }, close: async () => { if (!lw.isDestroyed()) lw.destroy(); await ses.clearStorageData(); } };
     } });
   ipcMain.handle("login:web", async (e, req: unknown) => { if (!fromApp(e)) throw new Error("denied"); return webLogin(req); });
   ipcMain.handle("dialog:reveal", (e, path: unknown) => { if (!fromApp(e)) throw new Error("denied"); return dialogs.revealInFolder(path); });

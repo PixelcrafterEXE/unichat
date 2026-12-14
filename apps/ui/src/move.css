@@ -31,7 +31,7 @@
 .mvico { flex: 0 0 18px; height: 18px; display: grid; place-items: center; color: var(--muted); } .mvico.ok { color: #3ba55d; } .mvico.bad { color: var(--danger, #e5534b); }
 .mvbar { display: block; height: 4px; border-radius: 2px; background: var(--border); overflow: hidden; } .mvbar i { display: block; height: 100%; background: var(--accent); transition: width .2s; }
 .mvp .btns, .mvdlg .btns { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
-.mvp .spin, .mvdlg .spin { display: inline-block; width: 12px; height: 12px; border: 2px solid var(--border); border-top-color: var(--accent); border-radius: 50%; animation: syncspin .8s linear infinite; }
+.mvp .spin, .mvdlg .spin, .mvmini .spin { display: inline-block; width: 12px; height: 12px; border: 2px solid var(--border); border-top-color: var(--accent); border-radius: 50%; animation: syncspin .8s linear infinite; }
 .mvp .paircard { display: flex; gap: 16px; align-items: center; flex-wrap: wrap; } .mvp .qr { background: #fff; padding: 8px; border-radius: 8px; line-height: 0; } .mvp .code { font: 600 20px/1.2 ui-monospace, monospace; word-break: break-all; }
 .mvp-add { margin-top: 12px; padding: 12px; border: 1px dashed var(--border); border-radius: 12px; } .mvp-add h3 { margin: 0 0 8px; font-size: 15px; }
 /* dialogs (confirm on both devices, receiving) */
@@ -52,3 +52,8 @@
 .mvdlg .mvopt input { flex: 0 0 22px; width: 22px; height: 22px; margin: 0; } .mvdlg .mvopt.sub { margin-left: 34px !important; }
 .mvdlg .mvopt span { display: flex; flex-direction: column; gap: 2px; min-width: 0; } .mvdlg .mvopt small { color: var(--muted); font-size: 12px; }
 .mvstat button { flex: 0 0 auto; }
+/* the hidden receiving sheet: a small bar above the bottom edge, tap to bring the sheet back */
+.mvmini { position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(16px + env(safe-area-inset-bottom, 0px)); z-index: 69; display: flex; align-items: center; gap: 8px; max-width: calc(100vw - 32px); min-height: 44px; box-sizing: border-box; overflow: hidden;
+  background: var(--bg3); color: inherit; border: 1px solid var(--border); border-radius: 22px; padding: 8px 16px; box-shadow: 0 4px 20px #0006; cursor: pointer; font: inherit; }
+.mvmini > span:last-of-type { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mvmini > i { position: absolute; left: 0; bottom: 0; height: 3px; background: var(--accent); transition: width .3s; }

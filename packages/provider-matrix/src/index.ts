@@ -57,6 +57,14 @@ function raw(ev: MatrixEvent): RawEvent {
 const encRoomId = encodeURIComponent;
 const DEVICE_NAME = "UniChat";
 
+/** AbortSignal.any, also on the phone: its Node 18 does not have it (it threw on every long poll, so the sync never got going there). */
+function anySignal(a: AbortSignal, b: AbortSignal): AbortSignal {
+  const any = (AbortSignal as unknown as { any?: (s: AbortSignal[]) => AbortSignal }).any; if (any) return any([a, b]);
+  const c = new AbortController(), stop = (s: AbortSignal) => () => c.abort(s.reason);
+  if (a.aborted) c.abort(a.reason); else if (b.aborted) c.abort(b.reason); else { a.addEventListener("abort", stop(a), { once: true }); b.addEventListener("abort", stop(b), { once: true }); }
+  return c.signal;
+}
+
 class MatrixConnector implements Connector {
   readonly capabilities = CAPS;
   private emitFn: (e: CoreEvent) => void = () => {};
@@ -105,6 +113,8 @@ class MatrixConnector implements Connector {
   private err(code: string, e: unknown, fatal = false) {
     const m = e instanceof MatrixError ? `${e.errcode ?? "error"}${e.httpStatus ? ` (HTTP ${e.httpStatus})` : ""}` : e instanceof Error ? e.name + ": " + e.message.slice(0, 200) : "unknown error";
     this.emit({ type: "error", data: { id: this.accountId, code, message: m, fatal } });
+    // also into the app's log: connection problems are otherwise only a short-lived message in the UI (the message names no user or room)
+    if (code === "sync" || code === "start-failed" || code === "persist-failed" || code === "sso-failed") console.warn(`[matrix] ${this.accountId} ${code}: ${m}`);
   }
   private guard<A extends unknown[]>(code: string, fn: (...a: A) => void | Promise<void>) {
     return (...a: A) => { try { const r = fn(...a); if (r instanceof Promise) r.catch((e) => this.err(code, e)); } catch (e) { this.err(code, e); } };
@@ -263,7 +273,12 @@ class MatrixConnector implements Connector {
       this.importPrompt = undefined; this.state("connected", `Imported ${r} message keys from the file`);
       return;
     }
-    if (!this.pendingLogin || this.pendingLogin.promptId !== promptId) throw new Error("stale login prompt");
+    if (!this.pendingLogin || this.pendingLogin.promptId !== promptId) {
+      // the form was shown for an earlier prompt of this account (it was started again meanwhile, or a browser sign-in was begun): while it is
+      // not signed in, what the user typed is still good. Only a second submit after a successful sign-in is refused.
+      if (this.session) throw new Error("This Matrix account is already signed in.");
+      this.closeSso(); this.pendingLogin = { promptId };
+    }
     const baseUrl = await this.resolveHomeserver((values.homeserver ?? "").trim());
     const username = (values.username ?? "").trim();
     const password = values.password ?? "";
@@ -359,7 +374,7 @@ class MatrixConnector implements Connector {
     const u = new URL(String(url)), ms = u.pathname.endsWith("/sync") ? Number(u.searchParams.get("timeout")) : 0;
     if (!ms) return fetch(url, init);
     const limit = AbortSignal.timeout(ms + this.pollGraceMs);
-    return fetch(url, { ...init, signal: init?.signal ? AbortSignal.any([init.signal, limit]) : limit });
+    return fetch(url, { ...init, signal: init?.signal ? anySignal(init.signal, limit) : limit });
   };
 
   private attach(c: MatrixClient) {

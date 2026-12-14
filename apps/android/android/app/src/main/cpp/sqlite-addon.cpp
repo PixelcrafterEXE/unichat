@@ -9,11 +9,21 @@
 #include <cmath>
 #include <cstdint>
 #include <string>
+#include <unordered_map>
 #include <vector>
 #include "sqlite3.h"
 
 namespace {
-struct Db { sqlite3 *h = nullptr; };
+// Compiled statements are kept per SQL text and reused (reset + new bindings): compiling is a large part of a small query's cost, and the
+// backend runs the same few statements thousands of times in a row (a history import writes each message, its sync record and its search
+// entry). Calls are synchronous and read every row before they return, so a cached statement is never in use twice at once.
+struct Db {
+  sqlite3 *h = nullptr; std::unordered_map<std::string, sqlite3_stmt *> cache;
+  void clearCache() { for (auto &e : cache) sqlite3_finalize(e.second); cache.clear(); }
+};
+const size_t CACHE_MAX = 200; // dynamic SQL (IN lists of varying length) must not grow it without bound
+/** Done with a statement: reset it for the next use (a cached one stays compiled). */
+void done(sqlite3_stmt *st) { sqlite3_reset(st); sqlite3_clear_bindings(st); }
 
 napi_value fail(napi_env env, const std::string &msg, const char *code = "ERR_SQLITE_ERROR") { bool p = false; napi_is_exception_pending(env, &p); if (!p) napi_throw_error(env, code, msg.c_str()); return nullptr; }
 napi_value failDb(napi_env env, sqlite3 *h, int rc) {
@@ -50,15 +60,21 @@ int bindOne(napi_env env, sqlite3_stmt *st, int i, napi_value v) {
 /** Compiles `sql` (exactly one statement) and binds the parameters; nullptr with a pending exception on failure. */
 sqlite3_stmt *prepare(napi_env env, Db *d, napi_value sqlV, napi_value paramsV) {
   std::string sql; if (!str(env, sqlV, sql)) { fail(env, "sql must be a string"); return nullptr; }
-  sqlite3_stmt *st = nullptr;
-  int rc = sqlite3_prepare_v2(d->h, sql.c_str(), (int)sql.size() + 1, &st, nullptr);
-  if (rc != SQLITE_OK) { failDb(env, d->h, rc); return nullptr; }
-  if (!st) { fail(env, "the statement is empty"); return nullptr; }
-  uint32_t n = 0; if (napi_get_array_length(env, paramsV, &n) != napi_ok) { sqlite3_finalize(st); fail(env, "params must be an array"); return nullptr; }
+  sqlite3_stmt *st = nullptr; int rc;
+  auto it = d->cache.find(sql);
+  if (it != d->cache.end()) st = it->second;
+  else {
+    rc = sqlite3_prepare_v2(d->h, sql.c_str(), (int)sql.size() + 1, &st, nullptr);
+    if (rc != SQLITE_OK) { failDb(env, d->h, rc); return nullptr; }
+    if (!st) { fail(env, "the statement is empty"); return nullptr; }
+    if (d->cache.size() >= CACHE_MAX) d->clearCache();
+    d->cache.emplace(sql, st);
+  }
+  uint32_t n = 0; if (napi_get_array_length(env, paramsV, &n) != napi_ok) { done(st); fail(env, "params must be an array"); return nullptr; }
   for (uint32_t i = 0; i < n; i++) {
     napi_value v; napi_get_element(env, paramsV, i, &v);
     rc = bindOne(env, st, (int)i + 1, v);
-    if (rc != SQLITE_OK) { sqlite3_finalize(st); fail(env, "cannot bind parameter " + std::to_string(i + 1) + (rc == SQLITE_RANGE ? ": out of range" : "")); return nullptr; }
+    if (rc != SQLITE_OK) { done(st); fail(env, "cannot bind parameter " + std::to_string(i + 1) + (rc == SQLITE_RANGE ? ": out of range" : "")); return nullptr; }
   }
   return st;
 }
@@ -82,12 +98,13 @@ napi_value Open(napi_env env, napi_callback_info info) {
   if (rc != SQLITE_OK) { failDb(env, h, rc); sqlite3_close_v2(h); return nullptr; }
   sqlite3_extended_result_codes(h, 1); sqlite3_busy_timeout(h, 5000);
   Db *d = new Db; d->h = h;
-  napi_value ext; if (napi_create_external(env, d, [](napi_env, void *p, void *) { Db *x = static_cast<Db *>(p); if (x->h) sqlite3_close_v2(x->h); delete x; }, nullptr, &ext) != napi_ok) { sqlite3_close_v2(h); delete d; return fail(env, "out of memory"); }
+  napi_value ext; if (napi_create_external(env, d, [](napi_env, void *p, void *) { Db *x = static_cast<Db *>(p); x->clearCache(); if (x->h) sqlite3_close_v2(x->h); delete x; }, nullptr, &ext) != napi_ok) { sqlite3_close_v2(h); delete d; return fail(env, "out of memory"); }
   return ext;
 }
 napi_value Close(napi_env env, napi_callback_info info) {
   size_t argc = 1; napi_value a[1]; napi_get_cb_info(env, info, &argc, a, nullptr, nullptr);
   Db *d = argc < 1 ? nullptr : db(env, a[0]); if (!d) return nullptr;
+  d->clearCache();
   int rc = sqlite3_close_v2(d->h); if (rc != SQLITE_OK) return failDb(env, d->h, rc);
   d->h = nullptr; return nullptr;
 }
@@ -117,8 +134,8 @@ napi_value All(napi_env env, napi_callback_info info) {
     napi_close_handle_scope(env, scope);
     if (max && n >= max) { rc = SQLITE_DONE; break; }
   }
-  if (rc != SQLITE_DONE) { failDb(env, d->h, rc); sqlite3_finalize(st); return nullptr; }
-  sqlite3_finalize(st);
+  if (rc != SQLITE_DONE) { failDb(env, d->h, rc); done(st); return nullptr; }
+  done(st);
   return out;
 }
 napi_value Run(napi_env env, napi_callback_info info) {
@@ -127,8 +144,8 @@ napi_value Run(napi_env env, napi_callback_info info) {
   Db *d = db(env, a[0]); if (!d) return nullptr;
   sqlite3_stmt *st = prepare(env, d, a[1], a[2]); if (!st) return nullptr;
   int rc; while ((rc = sqlite3_step(st)) == SQLITE_ROW) {}
-  if (rc != SQLITE_DONE) { failDb(env, d->h, rc); sqlite3_finalize(st); return nullptr; }
-  sqlite3_finalize(st);
+  if (rc != SQLITE_DONE) { failDb(env, d->h, rc); done(st); return nullptr; }
+  done(st);
   napi_value out, v; napi_create_array_with_length(env, 2, &out);
   napi_create_int64(env, sqlite3_changes64(d->h), &v); napi_set_element(env, out, 0, v);
   napi_create_int64(env, sqlite3_last_insert_rowid(d->h), &v); napi_set_element(env, out, 1, v);

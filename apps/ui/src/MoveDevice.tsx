@@ -14,7 +14,7 @@ import "./move.css";
 
 export type Move = { onWithout?: () => void; tid: string; role: "out" | "in"; acct: string; provider: string; label: string; peer: string; peerName: string; from: string; to: string; phase: "queued" | "confirm" | "waiting" | "sending" | "finishing" | "done" | "failed"; done: number; total: number; error?: string; wipeError?: string; at: number;
   batch?: { id: string; n: number; i: number; items: { acct: string; label: string; provider: string }[] };
-  kind?: "history"; history?: { media: boolean; removeAfter: boolean }; hist?: { m: number; f: number; b: number }; histDone?: { m: number; f: number }; stage?: "login" | "history"; histFailed?: boolean };
+  kind?: "history"; history?: { media: boolean; removeAfter: boolean }; hist?: { m: number; f: number; b: number }; histDone?: { m: number; f: number }; stage?: "login" | "history"; histFailed?: boolean; reconnecting?: boolean };
 const mbText = (n: number) => (n >= 1048576 ? (n / 1048576).toFixed(1) + " MB" : Math.max(1, Math.round(n / 1024)) + " KB");
 const plural = (n: number, one: string, many: string) => (n === 1 ? one : many);
 const num = (n: number) => n.toLocaleString("en-US");
@@ -40,6 +40,7 @@ function Status({ m, out }: { m: Move; out: boolean }) {
   const pct = m.total > 0 ? Math.min(100, Math.round((100 * m.done) / m.total)) : 0;
   if (m.phase === "done") return <><span className="mvico ok"><Check size={14} /></span><span className="mvtxt"><small>{m.kind === "history" ? (out ? "Chat history sent." : "Chat history received.") : out ? `Moved${m.hist ? " with its chat history" : ""}. ${m.history?.removeAfter ? "The history was removed from this device." : "Kept here as a read-only archive."}` : `Connected on this device${m.hist ? ", with its chat history" : ""}.`}{m.wipeError ? ` Its login could not be fully deleted here: ${m.wipeError}` : ""}</small></span></>;
   if (m.phase === "failed") return <><span className="mvico bad"><AlertCircle size={14} /></span><span className="mvtxt"><small className="bad">{m.error ?? "Something went wrong."} {m.kind === "history" ? "" : out ? "Still on this device." : "Nothing was installed."}</small></span>{m.histFailed && out && m.onWithout && <button className="secondary" data-nohist={m.acct} onClick={m.onWithout}>Move without history</button>}</>;
+  if (m.reconnecting) return <><span className="mvico"><Clock size={14} /></span><span className="mvtxt"><small>Connection lost · continues by itself when both devices are back online · {mbText(m.done)} of {mbText(m.total)}</small><span className="mvbar"><i style={{ width: pct + "%" }} /></span></span></>;
   if (m.phase === "queued") return <><span className="mvico"><Clock size={14} /></span><span className="mvtxt"><small>Waiting for its turn</small></span></>;
   if (m.phase === "sending" && m.stage === "history" && m.hist) return <><span className="mvico"><span className="spin" /></span><span className="mvtxt"><small>Chat history · {num(m.histDone?.m ?? 0)} of {num(m.hist.m)} messages · {mbText(m.done)} of {mbText(m.total)}</small><span className="mvbar"><i style={{ width: pct + "%" }} /></span></span></>;
   const text = m.phase === "waiting" ? `Waiting for ${m.peerName} to confirm…` : m.phase === "confirm" ? "Waiting for your answer…" : m.phase === "finishing" ? "Finishing…" : `${out ? "Sending" : "Receiving"} · ${mbText(m.done)} of ${mbText(m.total)}`;
@@ -47,7 +48,7 @@ function Status({ m, out }: { m: Move; out: boolean }) {
 }
 
 /** Per-account rows + one summary line. */
-export function MoveRows({ rows, onCancel, onClose, onWithout }: { rows: Move[]; onCancel?: () => void; onClose?: () => void; onWithout?: (m: Move) => void }) {
+export function MoveRows({ rows, onCancel, onClose, onWithout, onHide }: { rows: Move[]; onCancel?: () => void; onClose?: () => void; onWithout?: (m: Move) => void; onHide?: () => void }) {
   const out = rows[0].role === "out", other = out ? rows[0].to : rows[0].from, done = rows.filter((m) => m.phase === "done").length, bad = rows.filter((m) => m.phase === "failed").length, all = rows.every(over);
   const active = rows.some((m) => ["waiting", "sending", "queued"].includes(m.phase)) && !rows.some((m) => m.phase === "finishing");
   const hOnly = rows[0].kind === "history", title = hOnly ? (!all ? `Sending the chat history of ${rows[0].label}` : bad ? "The chat history was not sent." : `The chat history of ${rows[0].label} is on ${other}.`) : !all ? (rows.length === 1 ? `${out ? "Moving" : "Receiving"} ${rows[0].label}` : `${out ? "Moving" : "Receiving"} ${rows.length} accounts`) : bad === 0 ? (rows.length === 1 ? (out ? `${rows[0].label} now runs on ${other}.` : `${rows[0].label} is now connected on this device.`) : `All ${rows.length} accounts ${out ? `now run on ${other}.` : "are now connected on this device."}`)
@@ -58,6 +59,7 @@ export function MoveRows({ rows, onCancel, onClose, onWithout }: { rows: Move[];
       <ul className="mvlist">{rows.map((m) => <li className="mvrow static" key={m.tid} data-acct={m.acct} data-phase={m.phase}><ProviderIcon provider={m.provider} size={32} />
         <span className="mvname"><b>{m.label}</b><small>{providerName(m.provider)}</small></span><span className="mvstat"><Status m={onWithout ? { ...m, onWithout: () => onWithout(m) } : m} out={out} /></span></li>)}</ul>
       <div className="btns">
+        {!all && onHide && <button className="secondary" id="mvp-hide" onClick={onHide}>Hide</button>}
         {active && onCancel && <button className="secondary" id="mvp-cancel" onClick={onCancel}>Cancel</button>}
         {all && onClose && <button className="secondary" id="mvp-close" onClick={onClose}>Close</button>}
       </div>
@@ -161,15 +163,24 @@ export function MoveWatcher() {
     }
   }, [key]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (!toast) return; const t = setTimeout(() => setToast(""), 6000); return () => clearTimeout(t); }, [toast]);
+  // On the phone: keep the screen on while a move runs and UniChat is open. Android runs a visible app on all cores; with the screen off it
+  // keeps the backend on the small, slow ones, and the transfer crawls.
+  const running = moves.some((m) => ["queued", "waiting", "sending", "finishing"].includes(m.phase));
+  useEffect(() => { if (!(window as any).UnimsgNative) return; core.call("$keepScreenOn", { on: running }).catch(() => {}); }, [running]);
   const req = moves.find((m) => m.role === "in" && m.phase === "confirm");
   const recvRows = (() => { const live = moves.find((m) => m.role === "in" && ["sending", "finishing", "queued"].includes(m.phase)); return live && !req ? groupOf(moves, live) : []; })();
+  // the receiving sheet can be hidden while it runs (a long chat history): a small bar keeps the progress and brings it back
+  const [hidden, setHidden] = useState(""), recvId = recvRows.length ? recvRows[0].batch?.id ?? recvRows[0].tid : "";
+  const recvPct = (() => { const t = recvRows.reduce((a, m) => a + m.total, 0), d = recvRows.reduce((a, m) => a + Math.min(m.done, m.total), 0); return t > 0 ? Math.min(100, Math.round((100 * d) / t)) : 0; })();
   const items = req ? (req.batch?.items ?? [{ acct: req.acct, label: req.label, provider: req.provider }]) : [];
   const withHist = !!req?.hist;
   const sel = req && pick?.id === req.tid ? pick.sel : items.map((i) => i.acct);
   const answer = (m: Move, accept: boolean) => { setBusy(true); setErr(""); core.call("syncMoveRespond", { transferId: m.tid, accept, ...(accept && m.batch ? { accountIds: sel } : {}) }).catch((e: any) => setErr(e.message)).finally(() => setBusy(false)); };
   return (<>
     {req && <><ConfirmMove title={req.kind === "history" ? `Receive the chat history of ${req.label} from ${req.from}?` : titleOf(items, req.from, req.to)} text={req.kind === "history" ? "Messages are added to what this device already has; nothing is replaced or signed out." : undefined} extra={req.hist ? <p className="sub" id="mvp-in-hist">{req.kind === "history" ? "" : "Includes the chat history. "}{estText({ messages: req.hist.m, files: req.hist.f, bytes: req.hist.b })}{req.batch ? " for the first account" : ""}.</p> : undefined} items={items} sel={items.length > 1 ? sel : undefined} setSel={items.length > 1 ? (s) => setPick({ id: req.tid, sel: s }) : undefined} from={req.from} yes={req.kind === "history" ? "Receive" : "Move here"} no_="Don't allow" busy={busy} ok={() => answer(req, true)} no={() => answer(req, false)} />{err && <p className="err mvdlg-err">{err}</p>}</>}
-    {recvRows.length > 0 && <div className="mvdlg" role="dialog" id="mvp-receiving"><div className="sheet mvp"><MoveRows rows={recvRows} onCancel={() => { const cur = recvRows.find((m) => m.phase === "sending"); if (cur) core.call("syncMoveCancel", { transferId: cur.tid }).catch(() => {}); }} /></div></div>}
+    {recvRows.length > 0 && hidden !== recvId && <div className="mvdlg" role="dialog" id="mvp-receiving"><div className="sheet mvp">{(window as any).UnimsgNative && <p className="hint" id="mvp-keepopen">Keep UniChat open until it is done: the screen stays on, and in the background Android slows the transfer down a lot.</p>}<MoveRows rows={recvRows} onHide={() => setHidden(recvId)} onCancel={() => { const cur = recvRows.find((m) => m.phase === "sending"); if (cur) core.call("syncMoveCancel", { transferId: cur.tid }).catch(() => {}); }} /></div></div>}
+    {recvRows.length > 0 && hidden === recvId && <button className="mvmini" id="mvp-mini" onClick={() => setHidden("")} title="Show the progress">
+      <span className="spin" /><span>{recvRows.length === 1 ? `Receiving ${recvRows[0].label}` : `Receiving ${recvRows.length} accounts`}{recvRows.some((m) => m.reconnecting) ? " · waiting for the connection" : recvRows.some((m) => m.phase === "finishing") ? " · finishing" : ` · ${recvPct}%`}</span><i style={{ width: recvPct + "%" }} /></button>}
     {toast && <div className="mvtoast" id="mvp-toast" role="status">{toast}</div>}
   </>);
 }

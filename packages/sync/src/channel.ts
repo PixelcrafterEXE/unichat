@@ -13,18 +13,23 @@ export const MAX_FRAME = 512 * 1024, MAX_HANDSHAKE_FRAME = 1024, PROTOCOL_VERSIO
 export class ChannelError extends Error { constructor(public code: "closed" | "timeout" | "protocol" | "auth", msg: string, public soft = false) { super(msg); } }
 
 export class Framed {
-  private buf = Buffer.alloc(0); private inbox: Buffer[] = []; private waiters: { ok: (b: Buffer) => void; fail: (e: Error) => void }[] = [];
+  private parts: Buffer[] = []; private partLen = 0; private inbox: Buffer[] = []; private waiters: { ok: (b: Buffer) => void; fail: (e: Error) => void }[] = [];
   private err?: Error; maxFrame = MAX_HANDSHAKE_FRAME; private parsed = 0;
   /** the first `preAuth` frames are handshake frames: capped at 1 KiB by their length header, before anything is buffered (later frames are authenticated transport frames and may arrive in the same TCP segment) */
   constructor(readonly socket: Socket, private preAuth = 3) {
     socket.setMaxListeners?.(30); // data/close/error/drain + a few of ours; the default of 10 is too tight for stream classes that add their own
     socket.on("data", (d) => {
-      this.buf = this.buf.length ? Buffer.concat([this.buf, d]) : d;
-      while (this.buf.length >= 4) {
-        const n = this.buf.readUInt32BE(0);
+      // A big frame arrives in many reads: they are collected and joined ONCE when the frame is complete (joining on every read copied
+      // the growing buffer again each time). The length is checked against the limit as soon as the header is there, before more is kept.
+      this.parts.push(d); this.partLen += d.length;
+      while (this.partLen >= 4) {
+        if (this.parts[0].length < 4) this.parts = [Buffer.concat(this.parts, this.partLen)];
+        const n = this.parts[0].readUInt32BE(0);
         if (n > (this.parsed < this.preAuth ? this.maxFrame : MAX_FRAME) || n === 0) return this.fail(new ChannelError("protocol", "bad frame size"));
-        if (this.buf.length < 4 + n) break;
-        this.parsed++; this.push(Buffer.from(this.buf.subarray(4, 4 + n))); this.buf = this.buf.subarray(4 + n);
+        if (this.partLen < 4 + n) break;
+        const all = this.parts.length === 1 ? this.parts[0] : Buffer.concat(this.parts, this.partLen), rest = all.subarray(4 + n);
+        this.parts = rest.length ? [rest] : []; this.partLen = rest.length;
+        this.parsed++; this.push(Buffer.from(all.subarray(4, 4 + n)));
       }
       if (this.inbox.length >= 32) socket.pause();
     });
