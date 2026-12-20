@@ -1151,6 +1151,25 @@ test("reply privately: the hub finds the direct chat with the sender and hands t
   t.done();
 });
 
+test("preview: a deleted (or edited) newest message leaves the chat list preview at once, also when the provider still reports its text", async () => {
+  const t = setup(); const id = await linked(t); const c = t.conns[0] as any; const events: string[] = []; t.hub.subscribe((e: string) => events.push(e));
+  c.chatList = [{ id: "ann", accountId: "x", provider: "fake", kind: "dm", name: "Ann" }, { id: "bob", accountId: "x", provider: "fake", kind: "dm", name: "Bob", lastMessageAt: "2026-01-01T11:00:00Z", preview: "oops" }];
+  t.conns[0].emit({ type: "message", data: msg("m1", "first", "2026-01-01T10:00:00Z") });
+  t.conns[0].emit({ type: "message", data: msg("m2", "secret", "2026-01-01T11:00:00Z") });
+  t.conns[0].emit({ type: "message", data: { ...msg("b1", "hi", "2026-01-01T10:00:00Z"), chatId: "bob" } });
+  t.conns[0].emit({ type: "message", data: { ...msg("b2", "oops", "2026-01-01T11:00:00Z"), chatId: "bob" } });
+  const row = async (chat: string) => (await t.call("snapshot")).chats.find((x: any) => x.id === `${id}:${chat}`);
+  assert.equal((await row("ann")).preview, "secret");
+  events.length = 0;
+  t.conns[0].emit({ type: "message-update", data: { chatId: "ann", messageId: "m2", patch: { deleted: true, text: "" } } });
+  assert.ok(events.includes("chats-changed"), "the list is told to reload");
+  assert.equal((await row("ann")).preview, "first", "the deleted text is gone from the preview");
+  t.conns[0].emit({ type: "message-update", data: { chatId: "ann", messageId: "m1", patch: { text: "first (edited)" } } });
+  assert.equal((await row("ann")).preview, "first (edited)");
+  t.conns[0].emit({ type: "message-update", data: { chatId: "bob", messageId: "b2", patch: { deleted: true, text: "" } } });
+  assert.equal((await row("bob")).preview, "hi", "a provider preview of the deleted message gives way too");
+  t.done();
+});
 test("recency: a chat whose newest lines are notices (safety number changed) sorts by its last real message", async () => {
   const t = setup(); const id = await linked(t); const c = t.conns[0] as any;
   c.chatList = [{ id: "ann", accountId: "x", provider: "fake", kind: "dm", name: "Ann", lastMessageAt: "2026-01-02T09:00:00Z", preview: "Your safety number with Ann has changed." },

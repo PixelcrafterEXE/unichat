@@ -395,3 +395,16 @@ test("reply privately: the direct chat with a group member opens, and the quote 
     await assert.rejects(c.privateChatWith!(G), /no one to reply to privately/);
   } finally { done(); }
 });
+
+test("my own chat: my phone's records there (a call log) are mine, never a message from my own number; a call log goes to the chat of the other person as a notice", async () => {
+  const { p, events, done } = setup(); const ME = "4915999@s.whatsapp.net"; (p as any).auth = { creds: { me: { id: "4915999:81@s.whatsapp.net", lid: "70099999:81@lid" } } };
+  const call = (id: string, participants: { jid: string }[]) => p.intake({ key: { remoteJid: ME, id, fromMe: false }, messageTimestamp: 1_700_000_000, message: { callLogMesssage: { isVideo: false, callOutcome: 1, participants } } }, true);
+  const m = call("C1", [{ jid: ANN }]);
+  assert.ok(m, "kept"); assert.equal(m!.chatId, ANN, "filed under the chat with the caller"); assert.ok(m!.system, "a notice: no notification, no unread");
+  assert.equal(m!.text, "Missed voice call");
+  const lone = call("C2", []); // no other person named: stays in my chat, as mine
+  assert.equal(lone!.chatId, ME); assert.equal(lone!.fromMe, true); assert.ok(lone!.system);
+  const note = p.intake({ key: { remoteJid: ME, id: "N1", fromMe: false }, messageTimestamp: 1_700_000_001, message: { conversation: "note to self" } }, true);
+  assert.equal(note!.fromMe, true, "anything in my own chat is mine"); assert.notEqual(note!.sender, "+4915999");
+  void events; done();
+});
