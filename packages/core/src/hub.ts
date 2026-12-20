@@ -700,6 +700,8 @@ export class Hub {
         if (patch.pinned === false || patch.deleted) { stored.pinned = false; for (const k of ["pinnedAt", "pinnedBy", "pinnedUntil"]) stored[k] = undefined; } // an unpin / a deleted message carries no pin details
         if (patch.deleted) { for (const k of DELETED_STRIPS) stored[k] = undefined; } // ...and everything rich it carried (the patch can't clear a card, so clear it here)
         try { this.store.patchMessage(chatId, e.data.messageId, stored as Partial<Message>); } catch { /* archive is best effort here */ }
+        // a deleted or edited message may be the one the chat list previews: rebuild it from the archive
+        if (patch.deleted || patch.text !== undefined) { this.activity.delete(chatId); this.emit("chats-changed", { accountId }); }
         // receipts merge per recipient: the UI gets the merged list, never a partial one
         const merged = patch.receipts ? this.store.getMessage(chatId, e.data.messageId)?.receipts : undefined;
         return this.emitC(e.type, { ...e.data, chatId, ...(patch.deleted ? { patch: { ...e.data.patch, attachments: [], cards: [] } } : patch.viewOnceOpened ? { patch: { ...e.data.patch, attachments: [], text: "" } } : merged ? { patch: { ...e.data.patch, receipts: merged } } : {}) });
@@ -782,18 +784,18 @@ export class Hub {
 
   /** All spaces + chats. Live accounts are asked (and cached); signed-out or unreachable accounts come from the cache, read-only. */
   /** Newest archived message per chat (time + preview text), for chats whose provider gave no last-activity (imported history, backups). Entries live 5 min and are dropped when a message is stored. */
-  private activity = new Map<string, { at: number; time?: string; preview?: string }>();
-  private archivedActivity(chatId: string): { time?: string; preview?: string; newest?: string } {
+  private activity = new Map<string, { at: number; time?: string; preview?: string; newest?: string; newestDeleted?: boolean }>();
+  private archivedActivity(chatId: string): { time?: string; preview?: string; newest?: string; newestDeleted?: boolean } {
     const hit = this.activity.get(chatId);
     if (hit && Date.now() - hit.at < 300_000) return hit; // dropped when a message is stored here or by sync (indexMessage), and on reloadFromStore: building it costs 8 decrypts per chat per snapshot
-    let time: string | undefined, preview: string | undefined, newest: string | undefined;
+    let time: string | undefined, preview: string | undefined, newest: string | undefined, newestDeleted = false;
     try {
-      let l = this.store.listMessages(chatId, { limit: 8 }).reverse(); newest = l[0]?.time;
+      let l = this.store.listMessages(chatId, { limit: 8 }).reverse(); newest = l[0]?.time; newestDeleted = !!l[0]?.deleted;
       if (l.length === 8 && !l.some((x) => !x.system && !x.deleted)) l = this.store.listMessages(chatId, { limit: 60 }).reverse(); // a run of notices: look a bit further back for the last real message
       const m = l.find((x) => !x.system && !x.deleted);
       if (m) { time = m.time; preview = m.viewOnce ? viewOnceLabel(m.viewOnceKind) : (m.text || "").replace(/\s+/g, " ").trim().slice(0, 120) || (m.attachments?.[0] ? ({ image: "📷 Photo", video: "🎬 Video", voice: "🎤 Voice message", audio: "🎵 Audio", sticker: "Sticker", gif: "GIF", file: "📎 File" } as Record<string, string>)[m.attachments[0].kind] ?? "📎 Attachment" : m.poll ? "📊 Poll" : m.location ? "📍 Location" : ""); }
     } catch { /* archive unreadable: no activity info */ }
-    const e = { at: Date.now(), time, preview, newest }; this.activity.set(chatId, e); return e;
+    const e = { at: Date.now(), time, preview, newest, newestDeleted }; this.activity.set(chatId, e); return e;
   }
   /** A DM titled by a bare id (e.g. the first 8 characters of a Signal account id, a bare phone number or a uuid) gets the sender name of the newest incoming message that has a real one. Derived from the local archive, so every synced device shows the same name. A name the user set (alias) still wins. */
   private peerNames = new Map<string, { at: number; name?: string }>();
@@ -847,6 +849,8 @@ export class Hub {
       if (c.lastMessageAt && a.newest && a.newest >= c.lastMessageAt && a.time && a.time < c.lastMessageAt) { c.lastMessageAt = a.time; if (a.preview) c.preview = a.preview; }
       // ...and a chat that holds nothing but notices (a contact you never wrote with whose safety number changed) has no activity: it sorts to the end
       else if (c.lastMessageAt && a.newest && a.newest >= c.lastMessageAt && !a.time) { delete c.lastMessageAt; }
+      // the newest message was deleted: a preview the provider still reports (its text) gives way to the last message that remains
+      if (c.preview && a.newestDeleted && a.newest && (!c.lastMessageAt || a.newest >= c.lastMessageAt)) { if (a.preview) c.preview = a.preview; else delete c.preview; }
       if (c.lastMessageAt && c.preview) continue;
       if (!c.lastMessageAt && a.time) c.lastMessageAt = a.time;
       if (!c.preview && a.preview && (!c.lastMessageAt || !a.time || a.time >= c.lastMessageAt)) c.preview = a.preview;

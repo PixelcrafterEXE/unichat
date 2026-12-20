@@ -920,9 +920,18 @@ class WhatsAppConnector implements Connector {
     const id = w.key.id;
     if (!id) return undefined;
     this.learnFromKey(w.key);
-    const chatId = this.chatIdOf(w.key);
+    let chatId = this.chatIdOf(w.key);
     if (!chatId) return undefined;
-    const fromMe = !!w.key.fromMe;
+    // "Message yourself": everything in my own chat is mine (my phone's own records, e.g. call logs, arrive there not flagged fromMe and
+    // would otherwise show and notify as a message from my own number)
+    const selfChat = !isGroupJid(chatId) && this.isMe(chatId);
+    let fromMe = !!w.key.fromMe || selfChat;
+    // a call log my phone files in my own chat belongs to the chat with the other person, as a notice (WhatsApp shows it under Calls, it is no message)
+    const callLog = selfChat ? normalizeMessageContent(w.message)?.callLogMesssage : undefined;
+    if (callLog) {
+      const peer = (callLog.participants ?? []).map((p) => p.jid).find((j): j is string => !!j && !this.isMe(j));
+      if (peer && isUserJid(normJid(peer))) { chatId = this.cj(normJid(peer)); fromMe = false; }
+    }
     const rawPart = w.key.participant ?? w.participant ?? undefined;
     const senderId = fromMe ? this.selfId()
       : isGroupJid(chatId) ? (rawPart ? this.cj(rawPart, w.key.participantPn) : chatId)
@@ -956,6 +965,7 @@ class WhatsAppConnector implements Connector {
       if (field && !BENIGN_DROPS.has(field)) { const n = (this.dropped.get(field) ?? 0) + 1; this.dropped.set(field, n); dbg(`dropped: ${field} n=${n}`); }
       return undefined;
     }
+    if (callLog) ex = { ...ex, system: true };
     if (ex.unsupported) this.countUnsupported(`type ${ex.unsupported}`);
     if (!fromMe && w.pushName && isUserJid(senderId)) {
       const push = this.store.data.push;
