@@ -18,7 +18,7 @@ linux:
   maintainer: UniChat <noreply@unichat.invalid>
   icon: build/icons
   executableName: unichat
-  desktop: { entry: { Name: UniChat, Comment: Unified messenger, StartupWMClass: unichat } }
+  desktop: { entry: { Name: UniChat, Comment: Unified messenger, StartupWMClass: unichat, SingleMainWindow: "true" } }
 deb:
   depends: [libsecret-1-0]
   recommends: [gnome-keyring]
