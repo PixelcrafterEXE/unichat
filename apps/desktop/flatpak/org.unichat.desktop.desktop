@@ -7,3 +7,4 @@ Icon=org.unichat.desktop
 Terminal=false
 Categories=Network;InstantMessaging;Chat;
 StartupWMClass=UniChat
+SingleMainWindow=true
