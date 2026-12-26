@@ -5,7 +5,7 @@ import { join } from "node:path";
 import type { Capabilities, Chat, Connector, Contact, CoreEvent, HistoryQuery, Message, OutgoingMessage, ProviderFactory } from "@unimsg/core";
 import { COOKIES, IgError, WebClient, parseSession, type Session } from "./web.js";
 import { UNSEND_OP, type Op } from "./ops.js";
-import { contact, edges, isoMs, mapMessage, mapThread, marks, reactions, type Marks, type MediaRef, type Person } from "./map.js";
+import { contact, edges, isoMs, mapMessage, mapThread, marks, POST_REF, reactions, type Marks, type MediaRef, type Person } from "./map.js";
 
 export const CAPABILITIES: Capabilities = {
   spaces: false, reactions: true, edits: false, deletes: true, replies: true, attachments: false, typing: false, readReceipts: true, receiptDetails: true, markRead: true, backfill: true, avatars: true, e2ee: false,
@@ -198,6 +198,11 @@ class InstagramConnector implements Connector {
     const again = async () => { this.media.delete(k); for (const n of (await this.thread(chatId)).nodes) { const r = this.map(chatId, n); if (r) this.remember(chatId, r); } return this.media.get(k); };
     if (!ref) ref = await again();
     if (!ref) throw new Error(c ? "This file's address has expired. Open the chat again and retry." : "This attachment is no longer available from Instagram.");
+    if (ref.url.startsWith(POST_REF)) { // a shared reel: its video comes from the post's media info
+      const [id, child] = ref.url.slice(POST_REF.length).split("/"), got = await this.need().postMedia(id!, child);
+      if (!got) throw new Error("Instagram gave no playable video for this post.");
+      const d = await this.need().download(got.url); return { data: d.data, mime: d.mime.startsWith("video/") || d.mime.startsWith("image/") ? d.mime : got.mime };
+    }
     try { const d = await this.need().download(ref.url); return { data: d.data, mime: d.mime.startsWith("application/") ? ref.mime : d.mime }; }
     catch (e) { const r2 = e instanceof IgError && e.kind === "http" ? await again() : undefined; if (!r2 || r2.url === ref.url) throw e; const d = await this.need().download(r2.url); return { data: d.data, mime: d.mime }; } // addresses expire: take the current one
   }

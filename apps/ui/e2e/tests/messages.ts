@@ -182,6 +182,25 @@ export default [
     await t.ev(`globalThis.__mockSlowSend=0`);
   }),
 
+  test("a photo being sent and a failed message stay when the account reconnects", async (t) => {
+    await t.open("&chat=wa-1:anna");
+    await t.waitSel(".messages .msg"); await t.ev(`__mockRelay("wa-1", "relay", "Phone")`);
+    const rows = (s: string) => `[...document.querySelectorAll('.messages .msg')].filter(m=>/${s}/.test(m.textContent)).length`;
+    await t.typeIn("/fail keep me"); await t.enter(); await t.waitSel(".msg button", "Retry");
+    await t.ev(`globalThis.__mockSlowSend=4000`);
+    await t.ev(`(() => { const png = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='), (c) => c.charCodeAt(0));
+      const dt = new DataTransfer(); dt.items.add(new File([png], 'p.png', { type: 'image/png' })); const i = document.querySelector('form.composer input[type=file]'); i.files = dt.files; i.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+    await t.waitSel(".pend"); await t.typeIn("slow photo"); await t.ev(`document.querySelector('form.composer').requestSubmit()`);
+    await t.ok("says who sends it", `/Sending via Phone/.test(document.querySelector('.msg.sending .sendnote')?.textContent ?? '')`);
+    await t.ev(`__mockEmit("account", { id: "wa-1", state: "disconnected" })`);
+    await t.ev(`globalThis.__gone=0; globalThis.__iv=setInterval(() => { if (!/slow photo/.test(document.querySelector('.messages').textContent) || !/keep me/.test(document.querySelector('.messages').textContent)) __gone++; }, 10)`);
+    await t.ev(`__mockEmit("account", { id: "wa-1", state: "connected" })`);
+    await t.ok("the photo becomes real, once", `!document.querySelector('.msg.sending') && ${rows("slow photo")}===1`, 8000);
+    await t.eq("neither was gone at any moment", `clearInterval(__iv), __gone`, 0);
+    await t.ok("the failed one still offers Retry", `/Retry/.test(__e2e.msg("keep me").textContent)`);
+    await t.ev(`globalThis.__mockSlowSend=0`);
+  }),
+
   test("two quick pending sends stay in order and are not duplicated", async (t) => {
     await t.open("&chat=wa-1:anna");
     const n = await t.ev<number>(`document.querySelectorAll('.messages .msg').length`);

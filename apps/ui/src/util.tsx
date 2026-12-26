@@ -75,7 +75,7 @@ const BRAND: Record<string, { path: string; bg: string; fg: string; bold?: numbe
 };
 /** A round provider badge: the messenger's logo on its brand colour. `mesh` (UniChat's own cross-platform groups) gets a link icon. */
 export function ProviderIcon({ provider, size = 16, title }: { provider: string; size?: number; title?: string }) {
-  const b = BRAND[provider === "threema-md" ? "threema" : provider]; const inner = Math.round(size * (b?.bold ? 0.7 : 0.62));
+  const b = BRAND[provider === "threema-md" ? "threema" : provider]; const inner = size - 2 * Math.round(size * (1 - (b?.bold ? 0.7 : 0.62)) / 2); // same parity as the badge: an even margin on every side, so the logo sits exactly in the middle (a half-pixel offset shows on small badges)
   return (
     <span className="pi" style={{ width: size, height: size, background: b ? b.bg : provider === "mesh" ? "#f0a030" : provider === "merged" ? "#7c5cf0" : "var(--muted)" }} title={title ?? provider} role="img" aria-label={title ?? provider}>
       {b ? <svg viewBox="0 0 24 24" width={inner} height={inner} fill={b.fg} aria-hidden><path d={b.path} {...(b.bold ? { stroke: b.fg, strokeWidth: b.bold, strokeLinejoin: "round" as const } : {})} /></svg>

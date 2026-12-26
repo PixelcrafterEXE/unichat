@@ -2,6 +2,7 @@ import { Fragment, Suspense, lazy, useEffect, useMemo, useRef, useState } from "
 import { initSyncLink, offerSyncLink } from "./syncLink";
 import { StatusDots, focusAccount , settingsNav } from "./StatusDots";
 import { offlineLine, sourceOf, timeoutNote } from "./loadsource";
+import { inOutbox, isLocal, isPend, outboxArrived, outboxPut, SETTLED_KEEP_MS, withOutbox } from "./outbox";
 import { capsOf, viewOnceLabel, type Account, type Chat, type Contact, type LoginPrompt, type Message, type ProviderInfo, type RailGroup, type Space, type UserCategory } from "./types";
 import { CategoryModal, CategoryPickModal } from "./Categories";
 import { X } from "./icons";
@@ -44,7 +45,6 @@ function reuse<T extends { id: string }>(prev: T[], next: T[]): T[] {
   const out = next.map((n, i) => { const o = m.get(n.id); if (o && same(o, n)) { if (prev[i] !== o) all = false; return o; } all = false; return n; });
   return all ? prev : out;
 }
-const isPend = (x: Message) => x.id.startsWith("pend-"), isLocal = (x: Message) => isPend(x) || x.id.startsWith("local-");
 /** Add a message to a chat's list unless it is there (native ids may repeat across the members of a merged chat).
  *  `replaces`: the id of the optimistic placeholder this message answers. A real message of mine that arrives (event or reply of `send`) also retires the
  *  oldest placeholder of the same chat with the same text and attachment count, whichever of the two comes first. */
@@ -83,6 +83,8 @@ export default function App() {
   const [space, setSpace] = useState(q.get("space") ?? HOME);
   const [chatId, setChatId] = useState<string | undefined>(q.get("chat") ?? undefined);
   const [msgs, setMsgs] = useState<Record<string, Message[]>>({});
+  const [outbox, setOutbox] = useState<Message[]>([]); // my messages being sent or failed: they outlive every reload of `msgs` (see outbox.ts)
+  const timelineOf = (c: Chat) => withOutbox(msgs[c.id] ?? [], outbox, [c.id, ...(c.mergeMembers ?? [])]);
   const [typing, setTyping] = useState<Record<string, string[]>>({}); // chat -> sender ids currently typing
   const typingTimers = useRef(new Map<string, ReturnType<typeof setTimeout>>()); // safety expiry: a lost "stopped typing" must not stick forever
   const [login, setLogin] = useState<LoginPrompt>();
@@ -268,7 +270,7 @@ export default function App() {
       // Events of a chat that belongs to a merged chat carry `mergeId`; the UI keeps the unified timeline / typing / unread under that key.
       const k: string = d.mergeId ?? d.chatId;
       if (ev === "message") {
-        setMsgs((m) => (m[k] ? { ...m, [k]: upsert(m[k], d) } : m));
+        setMsgs((m) => (m[k] ? { ...m, [k]: upsert(m[k], d) } : m)); if (d.fromMe) setOutbox((b) => outboxArrived(b, d));
         // History syncs / backfills arrive as messages too: they are neither new (no unread bump) nor notification-worthy.
         const stale = !!d.historical || Date.now() - Date.parse(d.time) > 2 * 60_000; // network notices ("safety number changed") neither move the chat up nor count as unread (d.system)
         if (!d.fromMe) setTyping((t) => ((t[k] ?? []).includes(d.senderId) ? { ...t, [k]: t[k].filter((x) => x !== d.senderId) } : t));
@@ -289,6 +291,7 @@ export default function App() {
       }
       // edits, reactions and receipts touch only chats that are loaded: an empty list made for one counted as "loaded",
       // so the chat never fetched its history and showed only what arrived later (opening it from a notification)
+      if (ev === "message-update" && d.patch.deleted) setOutbox((b) => (b.some((x) => x.id === d.messageId && x.chatId === d.chatId) ? b.filter((x) => x.id !== d.messageId || x.chatId !== d.chatId) : b));
       if (ev === "message-update") setMsgs((m) => !m[k] ? m : ({ ...m, [k]: m[k].map((x) => (x.id === d.messageId && x.chatId === d.chatId ? { ...x, ...d.patch, ...(d.patch.deleted ? { reactions: [], attachments: undefined, card: undefined, cards: undefined, poll: undefined, location: undefined, contacts: undefined } : {}) } : x)) }));
       if (ev === "receipt") setMsgs((m) => !m[k] ? m : ({ ...m, [k]: m[k].map((x) => (x.id === d.messageId && x.chatId === d.chatId && RANK.indexOf(d.status) >= RANK.indexOf(x.status ?? "sending") ? { ...x, status: d.status } : x)) }));
       if (ev === "typing") {
@@ -306,7 +309,7 @@ export default function App() {
         // indicator; wiping it put "Asking your phone…" over messages that were on screen, each time the app came back to the foreground)
         const o = openRef.current; setMsgs((m) => (o && m[o] ? { [o]: m[o] } : {})); setHist((h) => (o && h[o] ? { [o]: h[o] } : {})); if (o) loadChat(o, true, true); } }
       if (ev === "chat-resolved") { // a provisional chat (startChat before the first message) became the real chat: keep the typed conversation under the new id
-        resolvedRef.current.set(d.from, d.to);
+        resolvedRef.current.set(d.from, d.to); setOutbox((b) => b.map((x) => (x.chatId === d.from ? { ...x, chatId: d.to } : x)));
         setMsgs((m) => { if (!m[d.from]) return m; const { [d.from]: old, ...rest } = m; return { ...rest, [d.to]: (old ?? []).map((x) => ({ ...x, chatId: d.to })).reduce((l: Message[], x) => upsert(l, x), rest[d.to] ?? []) }; });
         setChats((cs) => cs.filter((c) => c.id !== d.from));
         if (openRef.current === d.from) setChatId(d.to);
@@ -507,6 +510,14 @@ export default function App() {
     setConfirmBox({ title: `Block ${c.name}?`, confirmLabel: "Block", danger: true, body: `They won't be able to message you.${note}`, onConfirm: () => act("blockChat", { chatId: c.id, blocked: true }) });
   };
   const removeMember = (c: Chat, m: Contact) => { if (confirm(`Remove ${m.name} from “${c.name}”?`)) act("removeMember", { chatId: c.id, memberId: m.id }); };
+  /** A message of mine was sent (placeholder), confirmed or failed; `r`: the placeholder it answers. A history that is not loaded stays unloaded, so it is still read. */
+  const onSent = (shownIn: string, m0: Message, r?: string) => {
+    const k = resolvedRef.current.get(shownIn) ?? shownIn, to = resolvedRef.current.get(m0.chatId), m = to ? { ...m0, chatId: to } : m0;
+    setOutbox((b) => outboxPut(b, m, r));
+    if (inOutbox(m)) return;
+    setMsgs((s) => (s[k] ? { ...s, [k]: upsert(s[k], m, r) } : s));
+    if (!isLocal(m)) setTimeout(() => setOutbox((b) => b.filter((x) => x.id !== m.id || x.chatId !== m.chatId)), SETTLED_KEEP_MS);
+  };
   /** Load a chat's newest page, with a visible loading / error state (the Hub may have to ask the provider). */
   const loadSeq = useRef<Record<string, number>>({});
   const sourceFor = (id: string) => { const c = chats.find((x) => x.id === id); return c ? sourceOf(c, chats, accounts, providers) : undefined; };
@@ -859,9 +870,9 @@ export default function App() {
         {conn === "down" && <div className="error reconnect" role="alert"><span className="spinner" aria-hidden /> Reconnecting to the backend…</div>}
         {error && <div className="error" onClick={() => setError(undefined)}>{error} <small>(click to dismiss)</small></div>}
         {chat
-          ? <Conversation onPerson={(senderId, name) => setPerson({ chat, senderId, name })} key={chat.id} chat={chat} messages={msgs[chat.id] ?? []} typing={typing[chat.id] ?? []} caps={chat.offline ? undefined : capsFor(chat)} settings={settings} members={memberChats(chat)} providers={providers} accounts={accounts} onSignIn={(aid) => { const a = accounts.find((x) => x.id === (aid ?? chat.accountId)); if (a) accountAction("signin", a); }}
-              chats={listChats} jumpRef={jumpRef} unreadAtOpen={openedUnread[chat.id] ?? 0} loaded={msgs[chat.id] !== undefined} loadState={hist[chat.id]} loadSource={sourceFor(chat.id)} loadNote={loadNote[chat.id]} onRetry={() => loadChat(chat.id)} onInfo={() => setInfo(true)} onOpenChat={openChat} onOpenThread={openThread} hasMore={!!more[chat.id]} onLoadOlder={(n) => loadOlder(chat.id, n)} onRemove={(id) => setMsgs((s) => ({ ...s, [chat.id]: (s[chat.id] ?? []).filter((x) => x.id !== id) }))}
-              onSent={(m, r) => setMsgs((s) => { const k = resolvedRef.current.get(chat.id) ?? chat.id; return { ...s, [k]: upsert(s[k] ?? [], m, r) }; })} onRequest={(accept) => requestAnswer(chat, accept)} />
+          ? <Conversation onPerson={(senderId, name) => setPerson({ chat, senderId, name })} key={chat.id} chat={chat} messages={timelineOf(chat)} typing={typing[chat.id] ?? []} caps={chat.offline ? undefined : capsFor(chat)} settings={settings} members={memberChats(chat)} providers={providers} accounts={accounts} onSignIn={(aid) => { const a = accounts.find((x) => x.id === (aid ?? chat.accountId)); if (a) accountAction("signin", a); }}
+              chats={listChats} jumpRef={jumpRef} unreadAtOpen={openedUnread[chat.id] ?? 0} loaded={msgs[chat.id] !== undefined} loadState={hist[chat.id]} loadSource={sourceFor(chat.id)} loadNote={loadNote[chat.id]} onRetry={() => loadChat(chat.id)} onInfo={() => setInfo(true)} onOpenChat={openChat} onOpenThread={openThread} hasMore={!!more[chat.id]} onLoadOlder={(n) => loadOlder(chat.id, n)} onRemove={(id) => { setOutbox((b) => b.filter((x) => x.id !== id)); setMsgs((s) => (s[chat.id] ? { ...s, [chat.id]: s[chat.id].filter((x) => x.id !== id) } : s)); }}
+              onSent={(m, r) => onSent(chat.id, m, r)} onRequest={(accept) => requestAnswer(chat, accept)} />
           : <div className="placeholder" data-loading={!listReady ? "main" : undefined}>{!listReady ? <span className="hint"><span className="spin" /> {slowStart ? "Still starting…" : "Loading…"}</span> : hasAccount ? "Select a chat" : "Add an account to get started"}</div>}
       </main>
 
