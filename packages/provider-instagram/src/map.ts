@@ -33,6 +33,51 @@ export function marks(list: unknown): Marks {
   const out: Marks = {}; for (const x of Array.isArray(list) ? list : []) { const by = s(x?.participant_fbid), to = Number(x?.watermark_timestamp_ms); if (by && to > 0) out[by] = to; } return out;
 }
 
+/** A link Instagram wraps in its redirector (l.instagram.com / l.facebook.com ?u=...): the real address. */
+export function unshim(u: string): string {
+  try { const x = new URL(u); if (/^l\.(instagram|facebook)\.com$/.test(x.hostname)) { const r = x.searchParams.get("u"); if (r && /^https?:\/\//i.test(r)) return r; } } catch { /* not a URL */ } return u;
+}
+/** What a shared item is, by its address: a post, a reel, a story, a profile, or something else (a link). */
+export function shareKind(url: string | undefined, reel: boolean): "post" | "reel" | "story" | "profile" | "link" {
+  let path = ""; try { const u = new URL(url ?? ""); if (!/(^|\.)instagram\.com$/.test(u.hostname)) return url ? "link" : reel ? "reel" : "post"; path = u.pathname; } catch { return reel ? "reel" : "post"; }
+  if (/^\/stories\//.test(path)) return "story";
+  if (reel || /^\/(reels?|tv)\//.test(path)) return "reel";
+  if (/^\/p\//.test(path)) return "post";
+  if (/^\/[\w.]+\/?$/.test(path)) return "profile";
+  return "link";
+}
+const LABEL = { post: "Instagram post", reel: "Instagram reel", story: "Instagram story", profile: "Instagram profile", link: "" } as const;
+/** Media of a shared post that is only known by id: fetched on demand (connector.downloadAttachment) through the post's media info. */
+export const POST_REF = "igmedia:";
+/**
+ * A shared post, reel, story, profile or link (XMA): one card with who posted it, the caption and the address, the preview picture, and for a
+ * reel the video itself (fetched when it is shown). Field names as Instagram's web client and the mautrix bridge name them; all optional.
+ */
+export function sharedItem(x: any): { card?: Card; cardImage?: MediaRef; video?: { att: Attachment; ref: MediaRef } } {
+  if (!x || typeof x !== "object") return {};
+  const pv = x.preview_image ?? x.xmaPreviewImage, pic = https(pv?.url) ?? https(pv?.fallback_url), w = Number(pv?.width), h = Number(pv?.height);
+  const rawUrl = https(x.target_url), url = rawUrl ? unshim(rawUrl) : undefined;
+  const reel = s(pv?.preview_image_decoration_type).toUpperCase() === "REEL", kind = shareKind(url, reel);
+  const header = s(x.header_title_text) || (typeof x.xmaHeaderTitle === "string" ? x.xmaHeaderTitle : ""), title0 = s(x.title_text) || s(x.xmaTitle);
+  const caption = s(x.caption_body_text) || (header ? title0 : "");
+  const author = header && (kind === "post" || kind === "reel" || kind === "story") && /^[\w.]{1,30}$/.test(header) ? "@" + header : header;
+  const title = author || title0.split("\n")[0]!.slice(0, 120) || LABEL[kind] || "Shared link";
+  const sub = [LABEL[kind], s(x.header_subtitle_text)].filter(Boolean).join(" · "), foot = [s(x.eyebrow_text), s(x.subtitle_text)].filter((t) => t && t !== caption && t !== title).join(" · ");
+  const buttons = (Array.isArray(x.cta_buttons) ? x.cta_buttons : []).map((b: any) => s(b?.title)).filter(Boolean).slice(0, 4);
+  if (/Placeholder/.test(s(x.__typename)) && !url && !pic) return {};
+  const card: Card = { kind: "link", title, ...(sub && sub !== title ? { subtitle: sub } : {}), ...(caption ? { body: caption.slice(0, 600) } : {}), ...(foot ? { footer: foot.slice(0, 200) } : {}), ...(url ? { url } : {}), ...(buttons.length ? { buttons } : {}) };
+  const size = { ...(w > 0 ? { width: w } : {}), ...(h > 0 ? { height: h } : {}) };
+  // a reel plays: the video comes from the post's media info (the id Instagram gives with the share); the card keeps the text and the link
+  const id = s(x.target_id);
+  if (kind === "reel" && /^\d{5,25}$/.test(id)) {
+    let child = ""; try { child = new URL(url ?? "").searchParams.get("carousel_share_child_media_id") ?? ""; } catch { /* none */ }
+    if (pic) card.image = { attachmentId: "card", layout: "thumb", ...size }; // shown beside the text; the picture of the reel if the video cannot be had
+    return { card, ...(pic ? { cardImage: { url: pic, mime: "image/jpeg" } } : {}), video: { att: { id: "post", kind: "video", mime: "video/mp4", ...size }, ref: { url: POST_REF + id + (/^[\d_]{1,60}$/.test(child) ? "/" + child : ""), mime: "video/mp4" } } };
+  }
+  if (pic) card.image = { attachmentId: "card", ...size };
+  return { card, ...(pic ? { cardImage: { url: pic, mime: "image/jpeg" } } : {}) };
+}
+
 /** One message; undefined for log noise and things without an id. `read`: the chat's marks, so my messages say who has seen them (also ones sent elsewhere). */
 export function mapMessage(n: any, chatId: string, me: string, people: Map<string, Person>, read?: Marks): { message: Message; media: Map<string, MediaRef> } | undefined {
   const id = s(n?.message_id) || s(n?.id), time = isoMs(n?.timestamp_ms); if (!id || !time || isNoise(n)) return undefined;
@@ -54,10 +99,10 @@ export function mapMessage(n: any, chatId: string, me: string, people: Map<strin
   const x = c.xma;
   if (type === "SlideMessageXMAContent" || x) {
     m.text = s(c.xma_text_body) || m.text;
-    const title = s(x?.header_title_text) || s(x?.title_text).split("\n")[0]!.slice(0, 120) || "Shared content", body = s(x?.header_title_text) ? s(x?.title_text) : "", url = https(x?.target_url), pic = https(x?.preview_image?.url);
-    const card: Card = { kind: "other", title, ...(body ? { body: body.slice(0, 600) } : {}), ...(url ? { url } : {}) };
-    if (pic) { media.set("card", { url: pic, mime: "image/jpeg" }); card.image = { attachmentId: "card", ...(Number(x.preview_image.width) > 0 ? { width: Number(x.preview_image.width) } : {}), ...(Number(x.preview_image.height) > 0 ? { height: Number(x.preview_image.height) } : {}) }; }
-    if (/Placeholder/.test(s(x?.__typename)) && !url && !pic) m.text = m.text || "[This content is no longer available]"; else m.card = card;
+    const share = sharedItem(x);
+    if (share.video) { media.set("post", share.video.ref); atts.push(share.video.att); m.attachments = atts; }
+    if (share.cardImage) media.set("card", share.cardImage);
+    if (share.card) m.card = share.card; else m.text = m.text || "[This content is no longer available]";
   }
   if (!m.text && !m.attachments && !m.card) m.text = s(n.igd_snippet) || `[Unsupported Instagram message (${(type || s(n.content_type) || "unknown").replace(/[^\w]/g, "").slice(0, 60)})]`;
   const rx = reactions(n, me); if (rx.length) m.reactions = rx;

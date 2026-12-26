@@ -6,9 +6,9 @@ import { join } from "node:path";
 import factory from "./index.js";
 import { ANNA, BEN, FakeIG, ME } from "./fake-server.js";
 import { COOKIE, setup, waitFor } from "./helpers.js";
-import { mapMessage } from "./map.js";
+import { mapMessage, sharedItem, shareKind, unshim } from "./map.js";
 import { OPS, UNSEND_OP } from "./ops.js";
-import { parseSession, cdnAllowed } from "./web.js";
+import { bestMedia, parseSession, cdnAllowed } from "./web.js";
 
 const up = async (o: Parameters<typeof setup>[1] = {}) => { const s = await setup(factory, o); await waitFor(s.connected, 5000, "connected"); return s; };
 
@@ -111,7 +111,7 @@ test("logout: Instagram is told, everything local is gone", async () => { const 
 test("mapping: pictures, shared posts, notices, unknown kinds, replies, broken input", () => {
   const people = new Map([[ANNA, { fbid: ANNA, name: "Anna Fake" }]]), base = { message_id: "m", sender_fbid: ANNA, timestamp_ms: "1780000000000" }, map = (n: any) => mapMessage({ ...base, ...n }, "c", ME, people);
   const img = map({ content_type: "IMAGES", content: { __typename: "SlideMessageImageContent", attachments: [{ attachment_cdn_url: "https://x.cdninstagram.com/a.jpg", preview_width: 10, preview_height: 20 }, { preview_cdn_url: "https://x.cdninstagram.com/b.jpg" }] } })!; assert.deepEqual(img.message.attachments!.map((a) => [a.id, a.kind, a.width]), [["a0", "image", 10], ["a1", "image", undefined]]); assert.equal(img.media.get("a1")!.url, "https://x.cdninstagram.com/b.jpg");
-  const x = map({ content: { __typename: "SlideMessageXMAContent", xma_text_body: "look", xma: { __typename: "SlideMessageStandardXMA", header_title_text: "someone", title_text: "a caption", target_url: "https://www.instagram.com/p/1/", preview_image: { url: "https://x.cdninstagram.com/p.jpg", width: 5, height: 6 } } } })!; assert.equal(x.message.text, "look"); assert.deepEqual(x.message.card, { kind: "other", title: "someone", body: "a caption", url: "https://www.instagram.com/p/1/", image: { attachmentId: "card", width: 5, height: 6 } });
+  const x = map({ content: { __typename: "SlideMessageXMAContent", xma_text_body: "look", xma: { __typename: "SlideMessageStandardXMA", header_title_text: "someone", title_text: "a caption", target_url: "https://www.instagram.com/p/1/", preview_image: { url: "https://x.cdninstagram.com/p.jpg", width: 5, height: 6 } } } })!; assert.equal(x.message.text, "look"); assert.deepEqual(x.message.card, { kind: "link", title: "@someone", subtitle: "Instagram post", body: "a caption", url: "https://www.instagram.com/p/1/", image: { attachmentId: "card", width: 5, height: 6 } });
   assert.equal(map({ content: { __typename: "SlideMessageXMAContent", xma: { target_url: "javascript:alert(1)", header_title_text: "t" } } })!.message.card!.url, undefined);
   assert.deepEqual(map({ content: { __typename: "SlideMessageAdminText", text_fragments: [{ plaintext: "Anna named the group" }] } })!.message.system, { kind: "info" });
   assert.equal(map({ content: { __typename: "SlideNew<b>Thing" } })!.message.text, "[Unsupported Instagram message (SlideNewbThing)]"); assert.equal(map({ text_body: "t", replied_to_message_id: "q" })!.message.replyTo!.messageId, "q");
@@ -126,4 +126,42 @@ test("nothing secret in events, errors or debug output", async () => {
   try { const s = await up(); await s.conn.history("500", { limit: 3 }); await s.conn.send("500", { text: "very private words" }); s.fake.mode = "down"; await waitFor(() => s.state() === "disconnected"); const ev = JSON.stringify(s.ev.filter((e) => e.type === "account" || e.type === "error")); await s.close();
     for (const x of ["SESSION-SECRET", "CSRF-SECRET", "DTSG-SECRET", "LSD-SECRET", "very private words", "Anna Fake", "unread one", "1900"]) { assert.ok(!out.join("").includes(x), "debug: " + x); assert.ok(!ev.includes(x), "events: " + x); } assert.ok(out.join("").includes("/api/graphql 200")); }
   finally { process.stderr.write = w; delete process.env.UNIMSG_DEBUG; }
+});
+
+test("shared posts: who posted it, the caption, what it is, the real address and buttons; a reel plays as a video; stories, profiles and links", () => {
+  const people = new Map([[ANNA, { fbid: ANNA, name: "Anna Fake" }]]), base = { message_id: "m", sender_fbid: ANNA, timestamp_ms: "1780000000000" }, map = (x: any, body?: string) => mapMessage({ ...base, content: { __typename: "SlideMessageXMAContent", ...(body ? { xma_text_body: body } : {}), xma: x } }, "c", ME, people)!;
+  const pic = { url: "https://x.cdninstagram.com/p.jpg", width: 720, height: 1280, preview_image_decoration_type: "REEL" };
+  const reel = map({ __typename: "SlideMessagePortraitXMA", header_title_text: "climber.anna", header_subtitle_text: "Original audio", caption_body_text: "Send it!", target_id: "3456789012345678901", target_url: "https://www.instagram.com/reel/ABC123/?igsh=x", preview_image: pic });
+  assert.deepEqual(reel.message.attachments, [{ id: "post", kind: "video", mime: "video/mp4", width: 720, height: 1280 }], "the reel itself, to play");
+  assert.equal(reel.media.get("post")!.url, "igmedia:3456789012345678901");
+  assert.deepEqual(reel.message.card, { kind: "link", title: "@climber.anna", subtitle: "Instagram reel · Original audio", body: "Send it!", url: "https://www.instagram.com/reel/ABC123/?igsh=x", image: { attachmentId: "card", layout: "thumb", width: 720, height: 1280 } });
+  assert.equal(reel.message.text, "", "no invented text: the card says it all");
+  // a carousel child that was shared: its id rides along
+  assert.equal(map({ target_id: "12345678", target_url: "https://www.instagram.com/reel/X/?carousel_share_child_media_id=12345678_99", preview_image: pic }).media.get("post")!.url, "igmedia:12345678/12345678_99");
+  // a picture post: the preview picture as a banner, no video
+  const post = map({ header_title_text: "ben", title_text: "sunset", target_id: "999999", target_url: "https://www.instagram.com/p/XYZ/", preview_image: { url: "https://x.cdninstagram.com/s.jpg", width: 1080, height: 1080 } }, "look at this");
+  assert.equal(post.message.text, "look at this"); assert.equal(post.message.attachments, undefined); assert.equal(post.message.card!.subtitle, "Instagram post"); assert.equal(post.message.card!.body, "sunset"); assert.equal(post.media.get("card")!.url, "https://x.cdninstagram.com/s.jpg");
+  assert.equal(map({ header_title_text: "anna", target_url: "https://www.instagram.com/stories/anna/3333333333/", preview_image: { url: "https://x.cdninstagram.com/st.jpg" } }).message.card!.subtitle, "Instagram story");
+  // a link Instagram wraps in its redirector, with a button
+  const link = map({ title_text: "A shop\nmore lines", target_url: "https://l.instagram.com/?u=https%3A%2F%2Fshop.example%2Fitem&e=x", cta_buttons: [{ title: "Shop now", action_url: "https://shop.example" }, { title: "" }] });
+  assert.deepEqual(link.message.card, { kind: "link", title: "A shop", url: "https://shop.example/item", buttons: ["Shop now"] });
+  // gone: a placeholder without anything
+  assert.equal(map({ __typename: "SlideMessagePlaceholderXMA" }).message.text, "[This content is no longer available]");
+  assert.equal(shareKind("https://www.instagram.com/someone/", false), "profile"); assert.equal(shareKind(undefined, true), "reel"); assert.equal(unshim("https://l.facebook.com/l.php?u=javascript%3Aalert(1)"), "https://l.facebook.com/l.php?u=javascript%3Aalert(1)", "only http(s) targets are unwrapped");
+  assert.deepEqual(sharedItem(null), {}); assert.equal(map({ target_id: "1; rm", target_url: "https://www.instagram.com/reel/x/", preview_image: pic }).message.attachments, undefined, "an id that is not a number is never requested");
+  // the best playable of a media info answer: largest CDN video, else largest picture; a carousel's shared child
+  assert.equal(bestMedia({ video_versions: [{ url: "https://a.cdninstagram.com/s.mp4", width: 1, height: 1 }, { url: "https://a.cdninstagram.com/b.mp4", width: 9, height: 9 }, { url: "https://evil.example/x.mp4", width: 99, height: 99 }] })!.url, "https://a.cdninstagram.com/b.mp4");
+  assert.deepEqual(bestMedia({ carousel_media: [{ id: "1_1", image_versions2: { candidates: [{ url: "https://a.cdninstagram.com/1.jpg", width: 1, height: 1 }] } }, { id: "1_2", image_versions2: { candidates: [{ url: "https://a.cdninstagram.com/2.jpg", width: 1, height: 1 }] } }] }, "1_2"), { url: "https://a.cdninstagram.com/2.jpg", mime: "image/jpeg" });
+  assert.equal(bestMedia({}), undefined);
+});
+test("a shared reel plays: its video comes from the post's media info (session and CSRF to instagram.com only), the file from the CDN without the session", async () => {
+  const s = await up(); const t = s.fake.threads[0]!;
+  const xma = (id: string) => ({ __typename: "SlideMessageXMAContent", xma: { header_title_text: "anna", target_id: id, target_url: "https://www.instagram.com/reel/A/", preview_image: { url: `${s.fake.url}/media/thumb.jpg`, preview_image_decoration_type: "REEL" } } });
+  t.msgs.push({ id: "mid.reel", from: ANNA, ts: Date.now(), type: "XMA", content: xma("1234567") }, { id: "mid.gone", from: ANNA, ts: Date.now() + 1, type: "XMA", content: xma("4040404") });
+  const h = await s.conn.history(t.id, { limit: 5 }), m = h.find((x: any) => x.id === "mid.reel");
+  assert.equal(m.attachments[0].kind, "video");
+  const d = await s.conn.downloadAttachment(t.id, "mid.reel", "post"); assert.equal(Buffer.from(d.data).toString(), "JPEG", "downloaded from the (fake) CDN");
+  assert.deepEqual(s.fake.mediaInfo[0], { id: "1234567", csrf: COOKIE.csrftoken, app: "936619743392459" });
+  await assert.rejects(s.conn.downloadAttachment(t.id, "mid.gone", "post"), /no longer available/);
+  await s.close();
 });

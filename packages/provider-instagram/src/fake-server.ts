@@ -7,7 +7,7 @@ export interface FakeMsg { id: string; from: string; ts: number; text?: string; 
 export const ME = "900", ANNA = "901", BEN = "902";
 const NAMES: Record<string, string> = { [ME]: "Me Myself", [ANNA]: "Anna Fake", [BEN]: "Ben Fake" };
 export class FakeIG {
-  private srv!: Server; url = ""; calls: { name: string; doc: string; vars: any; cookie: string; csrf: string }[] = []; pages = 0; scripts = 0; loggedOut = 0;
+  private srv!: Server; url = ""; calls: { name: string; doc: string; vars: any; cookie: string; csrf: string }[] = []; pages = 0; scripts = 0; loggedOut = 0; mediaInfo: { id: string; csrf: string; app: string }[] = [];
   session = "SESSION-SECRET"; mode: "ok" | "login" | "challenge" | "rate" | "down" = "ok"; ids: Record<string, string> = Object.fromEntries(Object.entries(OPS).map(([n, o]) => [n, o.id]));
   provided: Record<string, string[]> = Object.fromEntries(Object.entries(OPS).map(([n, o]) => [n, o.provided])); staleOnce = false; rotate?: string;
   threads: { id: string; key: string; group?: boolean; title: string; users: string[]; msgs: FakeMsg[]; read: Record<string, number>; muted?: boolean }[] = [];
@@ -34,6 +34,11 @@ export class FakeIG {
     if (this.mode === "login" || !cookie.includes("sessionid=" + this.session)) { s.statusCode = 302; s.setHeader("location", "/accounts/login/?next=/direct/inbox/"); return void s.end(); }
     if (path === "/direct/inbox/") { this.pages++; if (this.rotate) { s.setHeader("set-cookie", [`rur="${this.rotate}"; Path=/`, "unrelated=x"]); } return void s.end(`<html>"DTSGInitialData",[],{"token":"DTSG-SECRET"} "LSD",[],{"token":"LSD-SECRET"} "client_revision":123 "hsi":"456" "actorID":"789" <script src="${this.url.replace(/\//g, "\\/")}\\/rsrc.php\\/v3\\/a.js?_nc_x=1">`); }
     if (path === "/api/v1/web/accounts/logout/ajax/") { this.loggedOut++; return json({ status: "ok" }); }
+    if (path.startsWith("/api/v1/media/")) { // a post's media info (shared reels): the session and the CSRF token are required, as on the real page
+      const id = path.split("/")[4]!; this.mediaInfo.push({ id, csrf: String(q.headers["x-csrftoken"] ?? ""), app: String(q.headers["x-ig-app-id"] ?? "") }); s.setHeader("content-type", "application/json");
+      if (id === "4040404") { s.statusCode = 400; return void s.end(JSON.stringify({ message: "Media not found or unavailable", status: "fail" })); }
+      return void s.end(JSON.stringify({ items: [{ id: id + "_1", video_versions: [{ url: `${this.url}/media/reel-small.mp4`, width: 320, height: 568 }, { url: `${this.url}/media/reel-big.mp4`, width: 720, height: 1280 }, { url: "https://evil.example/x.mp4", width: 9999, height: 9999 }], image_versions2: { candidates: [{ url: `${this.url}/media/reel.jpg`, width: 720, height: 1280 }] } }], status: "ok" }));
+    }
     if (path !== "/api/graphql") { s.statusCode = 404; return void s.end(); }
     const f = Object.fromEntries(new URLSearchParams(body)), name = f.fb_api_req_friendly_name!, v = JSON.parse(f.variables!);
     this.calls.push({ name, doc: f.doc_id!, vars: v, cookie, csrf: String(q.headers["x-csrftoken"] ?? "") });

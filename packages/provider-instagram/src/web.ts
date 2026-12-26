@@ -144,6 +144,20 @@ export class WebClient {
     return changed;
   }
 
+  /** The playable/full media of a post or reel by its id (what instagram.com loads when a post is opened): the best video, else the largest picture.
+   *  `child`: the picture/video of a carousel that was shared. */
+  async postMedia(id: string, child?: string): Promise<{ url: string; mime: string } | undefined> {
+    if (!/^\d{5,25}$/.test(id)) return undefined;
+    return this.slot(async () => {
+      this.guard();
+      const res = await this.fetch(`/api/v1/media/${id}/info/`, { headers: { Accept: "*/*", "X-IG-App-ID": APP_ID, "X-CSRFToken": this.o.session.cookies.csrftoken!, "X-IG-WWW-Claim": "0", "X-Requested-With": "XMLHttpRequest", Referer: this.base + "/", "Sec-Fetch-Dest": "empty", "Sec-Fetch-Mode": "cors", "Sec-Fetch-Site": "same-origin" } });
+      let j: any; try { j = JSON.parse(await res.text()); } catch { /* not JSON */ }
+      if (res.status === 400 || res.status === 404 || /not found or unavailable/i.test(String(j?.message ?? ""))) throw new IgError("This post is no longer available (deleted, or the account is private).", "http");
+      if (!res.ok) throw new IgError(`Instagram did not give the post (HTTP ${res.status}).`, "http");
+      return bestMedia(j?.items?.[0], child);
+    });
+  }
+
   async logout(): Promise<void> {
     await this.slot(() => this.fetch("/api/v1/web/accounts/logout/ajax/", { method: "POST", body: new URLSearchParams({ one_tap_app_login: "0", user_id: this.userId }).toString(), headers: { "Content-Type": "application/x-www-form-urlencoded", "X-IG-App-ID": APP_ID, "X-CSRFToken": this.o.session.cookies.csrftoken!, Origin: this.base, Referer: this.base + "/" } }));
   }
@@ -154,4 +168,15 @@ export class WebClient {
     if (!r.ok) throw new IgError(`Download failed (HTTP ${r.status}).`, "http");
     return { data: new Uint8Array(await r.arrayBuffer()), mime: (r.headers.get("content-type") ?? "application/octet-stream").split(";")[0]! };
   }
+}
+
+/** The best video (largest) of a media item, else its largest picture; for a carousel the shared child, else the first. CDN addresses only. */
+export function bestMedia(item: any, child?: string): { url: string; mime: string } | undefined {
+  if (!item || typeof item !== "object") return undefined;
+  const kids = Array.isArray(item.carousel_media) ? item.carousel_media : [];
+  if (kids.length) item = (child && kids.find((k: any) => String(k?.id ?? "").includes(child) || String(k?.pk ?? "") === child)) || kids[0];
+  const big = (list: unknown) => (Array.isArray(list) ? list : []).filter((v: any) => typeof v?.url === "string" && cdnAllowed(v.url)).sort((a: any, b: any) => (Number(b.width) || 0) * (Number(b.height) || 0) - (Number(a.width) || 0) * (Number(a.height) || 0))[0] as { url: string } | undefined;
+  const v = big(item.video_versions); if (v) return { url: v.url, mime: "video/mp4" };
+  const p = big(item.image_versions2?.candidates); if (p) return { url: p.url, mime: "image/jpeg" };
+  return undefined;
 }

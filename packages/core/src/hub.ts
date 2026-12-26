@@ -4,7 +4,7 @@ import { looksLikeNotice } from "./notices.js";
 import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 import { dirname, isAbsolute, join } from "node:path";
-import { isFolderId, isMergeId, PERSONAL, viewOnceForUi, viewOnceKindOf, viewOnceLabel, viewOnceOpenable, viewOnceSafe, type Account, type AccountVia, type Chat, type ChatMerge, type Folder, type Message, type Space } from "./model.js";
+import { cardsOf, isFolderId, isMergeId, PERSONAL, viewOnceForUi, viewOnceKindOf, viewOnceLabel, viewOnceOpenable, viewOnceSafe, type Account, type AccountVia, type Chat, type ChatMerge, type Folder, type Message, type Space } from "./model.js";
 import { applyFolders } from "./folders.js";
 import type { Capabilities, Connector, CoreEvent, OutgoingMention, OutgoingMessage, Profile, ProfilePatch, ProviderFactory } from "./provider.js";
 import { MeshRelay } from "./mesh.js";
@@ -793,7 +793,7 @@ export class Hub {
       let l = this.store.listMessages(chatId, { limit: 8 }).reverse(); newest = l[0]?.time; newestDeleted = !!l[0]?.deleted;
       if (l.length === 8 && !l.some((x) => !x.system && !x.deleted)) l = this.store.listMessages(chatId, { limit: 60 }).reverse(); // a run of notices: look a bit further back for the last real message
       const m = l.find((x) => !x.system && !x.deleted);
-      if (m) { time = m.time; preview = m.viewOnce ? viewOnceLabel(m.viewOnceKind) : (m.text || "").replace(/\s+/g, " ").trim().slice(0, 120) || (m.attachments?.[0] ? ({ image: "📷 Photo", video: "🎬 Video", voice: "🎤 Voice message", audio: "🎵 Audio", sticker: "Sticker", gif: "GIF", file: "📎 File" } as Record<string, string>)[m.attachments[0].kind] ?? "📎 Attachment" : m.poll ? "📊 Poll" : m.location ? "📍 Location" : ""); }
+      if (m) { time = m.time; preview = m.viewOnce ? viewOnceLabel(m.viewOnceKind) : (m.text || "").replace(/\s+/g, " ").trim().slice(0, 120) || (m.attachments?.[0] ? ({ image: "📷 Photo", video: "🎬 Video", voice: "🎤 Voice message", audio: "🎵 Audio", sticker: "Sticker", gif: "GIF", file: "📎 File" } as Record<string, string>)[m.attachments[0].kind] ?? "📎 Attachment" : m.poll ? "📊 Poll" : m.location ? "📍 Location" : cardsOf(m)[0]?.title.slice(0, 120) ?? ""); }
     } catch { /* archive unreadable: no activity info */ }
     const e = { at: Date.now(), time, preview, newest, newestDeleted }; this.activity.set(chatId, e); return e;
   }
