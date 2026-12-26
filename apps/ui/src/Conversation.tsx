@@ -8,6 +8,7 @@ import { hasMarkup } from "./markup";
 import { withThreadLinks } from "./threadlinks";
 import { placeholderNotice, withOldWaitingGivenUp } from "./waiting";
 import { withoutHdTwins } from "./hdpairs";
+import { failedId, sendingLine } from "./outbox";
 import { RichText } from "./RichText";
 import { wireAttachment, canOpenFiles, openAttachment, copyText, downloadText, icsOf, vcardOf, Avatar, CustomEmoji, Linkified, ProviderIcon, QUICK, isCoarse, sq, useLongPress, Ticks, color, core, dayLabel, fmtBytes, fmtDateTime, fmtTime, kindOf, loadAttachment, useAttachment, useNearView, type Settings } from "./util";
 import { MoreHorizontal, Camera, Check, ChevronDown, Calendar, Clock3, Phone, ShoppingBag, List as ListIcon, CreditCard, ExternalLink, Users as UsersIcon, MousePointerClick, FileQuestion, BarChart3, CheckCircle2, Circle, CheckSquare, Square, Info, LogOut, MessageSquareWarning, RotateCcw, ArrowDown, AlertCircle, Ban, Copy, Download, FileText, Forward, ImageIcon, MapPin, Mic, Paperclip, Pencil, Play, Plus, Reply, SendHorizontal, Smile, SmilePlus, Trash2, User, X, Eye, EyeOff } from "./icons";
@@ -53,12 +54,12 @@ export interface RowCb {
 }
 const sameChatBits = (a: Chat, b: Chat) => a === b || (a.id === b.id && a.name === b.name && a.kind === b.kind && a.provider === b.provider && a.accountId === b.accountId && a.avatarUrl === b.avatarUrl);
 /** One timeline row. Re-renders only when ITS message (or what it shows from the chat) changed: an incoming message re-renders one row, not thousands. */
-const MessageRow = memo(function MessageRow(p: { cb: RowCb; m: Message; grouped: boolean; chat: Chat; own: Chat; net?: { provider: string; name: string; account: string; title: string }; showNet?: boolean; caps?: Capabilities; settings: Settings; selected?: boolean; selMode?: boolean }) {
+const MessageRow = memo(function MessageRow(p: { cb: RowCb; m: Message; grouped: boolean; chat: Chat; own: Chat; net?: { provider: string; name: string; account: string; title: string }; showNet?: boolean; caps?: Capabilities; settings: Settings; selected?: boolean; selMode?: boolean; /** while it is being sent: the device that sends it, and whether the account is down */ via?: string; down?: boolean }) {
   const { cb, m } = p;
   return <MessageView onJump={cb.jump} onPerson={cb.person} m={m} grouped={p.grouped} chat={p.chat} own={p.own} net={p.net} showNet={p.showNet} caps={p.caps} settings={p.settings} getMessages={cb.getMessages}
     onReply={() => cb.reply(m)} onReplyPrivately={!m.fromMe && !m.system && (p.own.kind === "group" || p.own.kind === "channel") ? () => cb.replyPrivately(m) : undefined} onEdit={() => cb.edit(m)} onForward={() => cb.forward(m)} onReact={(e) => cb.react(m, e)} onPin={(pinned, d) => cb.pin(m, pinned, d)} onRetry={() => cb.retry(m)} onDiscard={() => cb.discard(m)}
-    onImage={cb.image} onMessageHandle={(h) => cb.handle(h, p.own)} onThread={() => cb.thread(m)} selected={p.selected} selMode={p.selMode} onSelect={() => cb.select(m)} />;
-}, (a, b) => a.m === b.m && a.grouped === b.grouped && a.caps === b.caps && a.settings === b.settings && a.cb === b.cb && a.net === b.net && a.showNet === b.showNet && a.selected === b.selected && a.selMode === b.selMode && sameChatBits(a.chat, b.chat) && sameChatBits(a.own, b.own));
+    onImage={cb.image} onMessageHandle={(h) => cb.handle(h, p.own)} onThread={() => cb.thread(m)} via={p.via} down={p.down} selected={p.selected} selMode={p.selMode} onSelect={() => cb.select(m)} />;
+}, (a, b) => a.m === b.m && a.grouped === b.grouped && a.caps === b.caps && a.settings === b.settings && a.cb === b.cb && a.net === b.net && a.showNet === b.showNet && a.selected === b.selected && a.selMode === b.selMode && a.via === b.via && a.down === b.down && sameChatBits(a.chat, b.chat) && sameChatBits(a.own, b.own));
 interface Pending { id: number; blob: Blob; name: string; mime: string; kind: Attachment["kind"]; preview?: string }
 const err = (e: any) => alert(e?.message ?? String(e));
 /** Payloads of sends that failed, keyed by the local placeholder message id, so they can be retried. */
@@ -108,13 +109,15 @@ export default function Conversation(p: Props) {
   useEffect(() => setManual(undefined), [chat.id]);
   const validVia = (id?: string) => (id && members?.some((c) => c.id === id) ? id : undefined);
   const lastMsg = merged ? [...messages].reverse().find((m) => !m.system) : undefined, lastLoaded = lastMsg?.chatId;
-  const chosen = manual && manual.after === lastMsg?.id ? manual.via : undefined;
+  // a message of mine is named by what it says: its id changes when "sending" becomes "sent", and that must not undo a choice made in between
+  const lastKey = lastMsg && (lastMsg.fromMe ? `me|${lastMsg.chatId}|${lastMsg.text}|${lastMsg.attachments?.length ?? 0}` : lastMsg.id);
+  const chosen = manual && manual.after === lastKey ? manual.via : undefined;
   const via: Chat = merged ? memberOf((reply && validVia(reply.chatId)) || validVia(chosen) || validVia(lastLoaded) || validVia(chat.mergeLastVia) || validVia(chat.mergeSendVia) || members![0].id) : chat;
   const caps = merged ? capsFor(via) : p.caps;
   const capsOfMsg = (m: Message) => (merged ? capsFor(memberOf(m.chatId)) : caps);
   const canPin = merged ? !!members!.some((c) => capsFor(c)?.pinMessages) : !!p.caps?.pinMessages;
   const pins = usePins(chat.id, messages, canPin);
-  const pickVia = (cid: string) => { setManual({ via: cid, after: lastMsg?.id }); setReply(undefined); core.call("setMergeVia", { mergeId: chat.id, chatId: cid }).catch(err); };
+  const pickVia = (cid: string) => { setManual({ via: cid, after: lastKey }); setReply(undefined); core.call("setMergeVia", { mergeId: chat.id, chatId: cid }).catch(err); };
   const viaSelect = merged ? <ViaSelect members={members!} value={via.id} accounts={p.accounts} providers={p.providers} onPick={pickVia} /> : undefined;
   // incoming lines since your last message; notices count too: a network's unread counter may include them (a changed safety number), so leaving them out reported "missing" messages that were there
   const incomingTail = (() => { let n = 0; for (let i = messages.length - 1; i >= 0; i--) { const m = messages[i]; if (m.fromMe) break; n++; } return n; })();
@@ -311,10 +314,11 @@ export default function Conversation(p: Props) {
           const own = merged ? memberOf(m.chatId) : chat;
           // the messenger indicator marks the START of a run: after a day divider, a sender or network change, or a pause of 15 minutes or more
           const showNet = !!(merged && (!prev || prev.system || newDay || prev.chatId !== m.chatId || prev.fromMe !== m.fromMe || +new Date(m.time) - +new Date(prev.time) >= NET_GAP));
+          const acct = isPending(m) ? p.accounts.find((a) => a.id === own.accountId) : undefined;
           return (
             <div key={mkey} data-k={mkey} className={same ? "samesender" : undefined}>
               {newDay && <div className="daysep"><span>{dayLabel(m.time)}</span></div>}
-              <MessageRow cb={cb} m={m} grouped={grouped} chat={chat} own={own} net={merged ? nets.get(own.id) : undefined} showNet={showNet} caps={capsOfMsg(m)} settings={settings} selMode={sel.size > 0} selected={sel.has(m.chatId + "|" + m.id)} />
+              <MessageRow cb={cb} m={m} grouped={grouped} chat={chat} own={own} net={merged ? nets.get(own.id) : undefined} showNet={showNet} caps={capsOfMsg(m)} settings={settings} via={acct?.via?.device} down={!!acct && acct.state !== "connected"} selMode={sel.size > 0} selected={sel.has(m.chatId + "|" + m.id)} />
             </div>
           );
   };
@@ -500,7 +504,7 @@ function Composer({ chat, target, viaSelect, caps, settings, reply, editing, kno
       sent(await core.call("send", { ...full, attachments: wire.length ? wire : undefined }), pid);
     }
     catch (e: any) { // keep a failed placeholder in the timeline with Retry / Discard
-      const id = "local-" + Date.now() + Math.random().toString(36).slice(2, 6);
+      const id = failedId(e?.message ?? String(e));
       failedSends.set(id, { payload: full, error: e?.message ?? String(e) });
       sent({ id, chatId: target.id, sender: "You", senderId: "me", fromMe: true, status: "failed", time: new Date().toISOString(), text: full.text ?? "", location: full.location, contacts: full.contacts, ...vo,
         attachments: vo ? undefined : full.attachments?.map((a: any, i: number) => ({ id: "l" + i, kind: a.kind, mime: a.mime, name: a.name })) }, pid);
@@ -663,6 +667,13 @@ function ViaSelect({ members, value, accounts, providers, onPick }: { members: C
     </div>);
 }
 
+/** "Sending via <device>..." under a message that has no answer yet: at once for files, after a moment for text (it is usually gone by then). */
+function SendingNote({ m, via, down }: { m: Message; via?: string; down?: boolean }) {
+  const [, tick] = useState(0); useEffect(() => { const t = setInterval(() => tick((n) => n + 1), 1000); return () => clearInterval(t); }, []);
+  const secs = (Date.now() - Date.parse(m.time)) / 1000;
+  return secs < 1.5 && !m.attachments?.length ? null : <div className="sendnote" role="status">{sendingLine(secs, via, down)}</div>;
+}
+
 function MessageView(p: {
   onJump: (messageId: string, chatId?: string) => void;
   onPerson: (senderId: string, name: string) => void;
@@ -671,7 +682,7 @@ function MessageView(p: {
   m: Message; grouped: boolean; chat: Chat; caps?: Capabilities; settings: Settings; getMessages: () => Message[];
   onRetry: () => void; onDiscard: () => void;
   onReply: () => void; onReplyPrivately?: () => void; onEdit: () => void; onForward: () => void; onReact: (e: string) => void; onPin: (pinned: boolean, durationSec?: number) => void; onImage: (i: { url: string; name?: string; video?: boolean }) => void;
-  selected?: boolean; selMode?: boolean; onSelect: () => void; onMessageHandle: (h: string) => void; onThread: () => void;
+  via?: string; down?: boolean; selected?: boolean; selMode?: boolean; onSelect: () => void; onMessageHandle: (h: string) => void; onThread: () => void;
 }) {
   const { m, chat, caps } = p;
   const [picker, setPicker] = useState(false);
@@ -781,6 +792,7 @@ function MessageView(p: {
               onClick={() => caps?.reactions && p.onReact(r.emoji)}>{caps?.customEmoji && /^:[^:\s]+:$/.test(r.emoji) ? <CustomEmoji scope={p.own.accountId} name={r.emoji.slice(1, -1)} size={14} /> : <span className="rtext">{r.emoji}</span>} <span>{r.count ?? r.senderIds.length}</span></button>))}
             {caps?.reactions && <button className="chip add" title="Add reaction" onClick={() => setFullPicker(!fullPicker)}><SmilePlus size={12} /></button>}</div>)}
         {m.thread && !m.deleted && <button className="linkbtn threadlink" data-open-thread onClick={p.onThread}><MessagesSquare size={13} /> {m.thread.count ? `${m.thread.count} ${m.thread.count === 1 ? "reply" : "replies"}` : "Thread"}{m.thread.name && m.thread.name !== m.text ? ` · ${m.thread.name}` : ""} · Open</button>}
+        {pend && !m.id.startsWith("pend-q-") && <SendingNote m={m} via={p.via} down={p.down} />}
         {m.status === "failed" && !m.deleted && <div className="foot"><span className="failrow">{failedSends.get(m.id)?.error ?? "Failed to send"} <button className="linkbtn" onClick={p.onRetry}><RotateCcw size={12} /> Retry</button> <button className="linkbtn" onClick={p.onDiscard}>Discard</button></span></div>}
       </div>
       {!m.deleted && !pend && !p.selMode && <button className="msgmore" aria-label="Message options" onClick={(e) => { const r = e.currentTarget.getBoundingClientRect(); setMenu({ x: r.left, y: r.bottom, sel: "" }); }}><MoreHorizontal size={16} /></button>}
