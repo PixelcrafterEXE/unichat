@@ -12,6 +12,8 @@ import { createFileOpener } from "./openfile.js";
 import { createWebLogin, plainUa, storageScript, type WebPrompt } from "./weblogin.js";
 import { createSettingsStore, type SettingsStore } from "./settings.js";
 import { startFileLog } from "./log.js";
+import { serveOnBus, sessionBusPath } from "./dbus.js";
+import { createSearchProvider, roundPicture, type SearchSnapshot } from "./search-provider.js";
 import { appVersion, desktopAsset, readPackageType, replaceAppImage } from "./updater.js";
 
 // Chromium flags; they must be set before `ready`.
@@ -243,6 +245,29 @@ app.whenReady().then(async () => {
     return now;
   });
   hub.subscribe((event, data) => { if (win && !win.isDestroyed()) win.webContents.send("core:event", { event, data }); });
+
+  // What the GNOME search asked for. Kept until the page takes it: right after a start it has no chat list yet.
+  let wanted: { chatId?: string; search?: string } | undefined;
+  ipcMain.handle("open:take", (e) => { if (!fromApp(e)) throw new Error("denied"); const w = wanted; wanted = undefined; return w; });
+  const openInApp = (w: { chatId?: string; search?: string }) => {
+    wanted = w; if (!win || win.isDestroyed()) return;
+    showWindow(); win.webContents.send("open:wanted");
+    // Wayland lets no app raise itself and the search hands over no activation token, so a window behind others would stay there. A newly mapped one gets the focus.
+    setTimeout(() => { if (win && !win.isDestroyed() && !win.isFocused()) { win.hide(); showWindow(); } }, 250);
+  };
+  const bus = process.platform === "linux" && /gnome/i.test(process.env.XDG_CURRENT_DESKTOP ?? "") ? sessionBusPath(process.env) : undefined;
+  if (bus) serveOnBus(bus, createSearchProvider({
+    snapshot: async () => { const [s, providers] = await Promise.all([hub.call("snapshot", {}), hub.call("providers", {})]); return { ...(s as SearchSnapshot), providers: providers as SearchSnapshot["providers"] }; },
+    picture: async (id) => {
+      const a = (await hub.call("avatar", { kind: "chat", id })) as { dataBase64?: string } | null; if (!a?.dataBase64) return undefined;
+      const full = nativeImage.createFromBuffer(Buffer.from(a.dataBase64, "base64")); if (full.isEmpty()) return undefined; // a format Electron cannot read
+      const { width: w, height: h } = full.getSize(), side = Math.min(w, h);
+      const img = full.crop({ x: (w - side) >> 1, y: (h - side) >> 1, width: side, height: side }).resize({ width: 96, height: 96 });
+      const px = img.toBitmap({ scaleFactor: 1 }); for (let i = 0; i < px.length; i += 4) { const b = px[i]!; px[i] = px[i + 2]!; px[i + 2] = b; } // BGRA -> RGBA
+      return roundPicture({ width: 96, height: 96, data: px });
+    },
+    openChat: (chatId) => openInApp({ chatId }), openSearch: (search) => openInApp({ search }),
+  })).then(() => console.log("[unimsg] GNOME search: chats can be found"), (e) => console.warn("[unimsg] GNOME search not available:", (e as Error).message));
 
   if (process.env.ELECTRON_RENDERER_URL) void win.loadURL(process.env.ELECTRON_RENDERER_URL);
   else void win.loadFile(join(import.meta.dirname, "../renderer/index.html"));

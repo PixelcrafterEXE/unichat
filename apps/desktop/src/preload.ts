@@ -13,6 +13,9 @@ contextBridge.exposeInMainWorld("unimsg", {
   // Desktop-only shell settings (close to tray, start at login); both calls answer with the full settings.
   getSettings: () => ipcRenderer.invoke("settings:get"),
   setSettings: (patch: { keepRunningInBackground?: boolean; startAtLogin?: boolean }) => ipcRenderer.invoke("settings:set", patch),
+  // A chat (or a search) picked in the GNOME overview: main announces it, the page takes it once its chat list is there.
+  takeOpen: () => ipcRenderer.invoke("open:take"),
+  onOpenWanted: (cb: () => void) => { const h = () => cb(); ipcRenderer.on("open:wanted", h); return () => { ipcRenderer.off("open:wanted", h); }; },
   onEvent: (cb: (e: { event: string; data: unknown }) => void) => {
     const h = (_: unknown, e: any) => cb(e);
     ipcRenderer.on("core:event", h);
