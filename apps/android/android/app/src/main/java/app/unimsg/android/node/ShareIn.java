@@ -107,7 +107,7 @@ public final class ShareIn {
     private static String str(CharSequence s) { return s == null ? "" : s.toString().trim(); }
     private static String cut(String s) { return s.length() > MAX_TEXT ? s.substring(0, MAX_TEXT) : s; }
 
-    /** Replaces the quick options. An empty list (nothing recent, or notification content "hidden") removes them all. */
+    /** Replaces the shortcuts: the launcher's search finds them all, the share sheet offers the ones with "share". An empty list (nothing recent, or notification content "hidden") removes them all. */
     static void publish(Context c, JSONArray list) {
         try {
             int max = Math.min(list == null ? 0 : list.length(), ShortcutManagerCompat.getMaxShortcutCountPerActivity(c));
@@ -119,7 +119,8 @@ public final class ShareIn {
                 Bitmap av = Notifier.avatarBitmap(o.optString("avatar", null));
                 IconCompat icon = av != null ? IconCompat.createWithBitmap(av) : IconCompat.createWithResource(c, R.mipmap.ic_launcher);
                 ShortcutInfoCompat.Builder b = new ShortcutInfoCompat.Builder(c, id).setShortLabel(name).setLongLabel(name).setRank(i).setIcon(icon)
-                    .setCategories(Collections.singleton(CATEGORY)).setIntent(MainActivity.openChatIntent(c, id).setAction(Intent.ACTION_MAIN));
+                    .setIntent(MainActivity.openChatIntent(c, id).setAction(Intent.ACTION_MAIN));
+                if (o.optBoolean("share", false)) b.setCategories(Collections.singleton(CATEGORY)); // only then the share sheet lists it
                 if (!o.optBoolean("group", false)) b.setPerson(new Person.Builder().setName(name).setIcon(icon).build());
                 out.add(b.build());
             }

@@ -10,7 +10,8 @@
 //                    {"ctl":"notify","chatId","messageId","title","body","avatar"?}  show a local notification (only sent while the UI is in the background);
 //                                                                      starred = a starred (prioritized) chat: posted on the "Starred chats" channel
 //                                                                      avatar = optional base64 PNG/JPEG/WebP (<= ~64 KB) of the chat, shown as the large icon; never sent when notifyContent is "hidden"
-//                    {"ctl":"share-targets","list":[{chatId,name,group,avatar?}]}  the quick options of the share sheet (empty = none)
+//                    {"ctl":"share-targets","list":[{chatId,name,group,share,avatar?}]}  the chats published as shortcuts: found by the launcher's search,
+//                                                                      and with share also quick options of the share sheet (empty = none)
 //                    {"ctl":"notify-clear","chatIds":[...]}           take those chats' notifications down again: they have been read (in the app, by the
 //                                                                      "Mark as read" action, or on another device). An empty list clears every message notification.
 //                    {"ctl":"state","accounts":N,"sync":bool}          number of configured accounts and whether this device is in a sync group (sent after "ready" and whenever it changes);
@@ -74,7 +75,7 @@ export type Frame =
   | { ctl: "ready"; protocol: number; node: string; sqlite: string }
   | { ctl: "notify"; chatId: string; messageId: string; title: string; body: string; avatar?: string; starred?: boolean; text?: string; sender?: string; group?: boolean; time?: number }
   | { ctl: "notify-clear"; chatIds: string[] }
-  | { ctl: "share-targets"; list: { chatId: string; name: string; group: boolean; avatar?: string }[] }
+  | { ctl: "share-targets"; list: { chatId: string; name: string; group: boolean; share: boolean; avatar?: string }[] }
   | { ctl: "state"; accounts: number; sync?: boolean };
 
 /** Methods the native side answers itself for UI requests (kept in sync with NodeBridge.java). */

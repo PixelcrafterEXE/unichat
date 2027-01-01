@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { MAX_TARGETS, pickTargets, type TargetChat } from "./share-targets.js";
+import { MAX_SHORTCUTS, MAX_TARGETS, pickShortcuts, pickTargets, type TargetChat } from "./share-targets.js";
 
 const chat = (id: string, day: number, extra: Partial<TargetChat> = {}): TargetChat => ({ id, name: id.toUpperCase(), kind: "dm", lastMessageAt: `2026-01-${String(day).padStart(2, "0")}T00:00:00Z`, ...extra });
 const mine = (day: number) => [{ fromMe: true, time: `2026-01-${String(day).padStart(2, "0")}T00:00:00Z` }];
@@ -17,3 +17,10 @@ test("no chat you cannot send to, nothing hidden or archived, never more than th
   assert.deepEqual((await pickTargets([chat("a", 2), chat("b", 1)], "full", async (id) => { if (id === "a") throw new Error("x"); return mine(1); })).map((t) => t.chatId), ["b"]);
 });
 test("hidden notification content: no names outside the app", async () => { assert.deepEqual(await pickTargets([chat("a", 2)], "hidden", async () => mine(1)), []); });
+test("launcher search: share targets first, then other recent chats, also read-only ones, up to Android's limit", async () => {
+  const list = [chat("a", 1), chat("b", 9, { readOnly: true }), chat("c", 8), chat("d", 10, { archived: true })];
+  assert.deepEqual((await pickShortcuts(list, "full", async (id) => (id === "a" ? mine(1) : []))).map((t) => [t.chatId, t.share]), [["a", true], ["b", false], ["c", false]]);
+  const many = await pickShortcuts(Array.from({ length: 28 }, (_, i) => chat("c" + i, i + 1)), "full", async () => mine(5));
+  assert.equal(many.length, MAX_SHORTCUTS); assert.equal(many.filter((t) => t.share).length, MAX_TARGETS); assert.equal(new Set(many.map((t) => t.chatId)).size, MAX_SHORTCUTS);
+  assert.deepEqual(await pickShortcuts(list, "hidden", async () => mine(1)), []);
+});

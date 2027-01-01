@@ -217,6 +217,12 @@ export default function App() {
     };
     void take(); addEventListener("unimsg-share-in", take); return () => removeEventListener("unimsg-share-in", take);
   }, [listReady]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Desktop: a chat picked in the GNOME search (or "more results": the search over all messages)
+  useEffect(() => {
+    const shell = (window as any).unimsg; if (!shell?.takeOpen || !listReady) return;
+    const take = async () => { const w = await shell.takeOpen().catch(() => undefined); if (w?.chatId) openRef2.current(w.chatId); else if (w?.search) { setGsearch((g) => ({ q: w.search, n: (g?.n ?? 0) + 1 })); setNavOpen(true); } };
+    void take(); return shell.onOpenWanted(() => void take());
+  }, [listReady]);
   useEffect(() => { if ((window as any).UnimsgNative) core.call("$config", { notifyContent: settings.notifyContent }).catch(() => {}); }, [settings.notifyContent]);
   useEffect(() => { if ((window as any).UnimsgNative) core.call("$config", { keepAlive: settings.keepAlive }).catch(() => {}); }, [settings.keepAlive]);
 

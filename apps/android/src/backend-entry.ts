@@ -18,7 +18,7 @@ import { startBackend, backendReady } from "@unimsg/host";
 import { prepareSqlite, flushSqlite } from "./sqlite-shim.js";
 import { LineReader, encode, PROTOCOL_VERSION, type Frame, type NotifyContent, type Request } from "./bridge-protocol.js";
 import { buildNotification, cachedSnapshot, PostedNotifications, withAvatar, type Snapshot } from "./notify.js";
-import { pickTargets, type TargetChat } from "./share-targets.js";
+import { pickShortcuts, type TargetChat } from "./share-targets.js";
 import { WarmPause, type HostConditions } from "./warm-pause.js";
 
 declare const __UNICHAT_VERSION__: string; // esbuild define (scripts/build-backend-bundle.mjs)
@@ -77,7 +77,7 @@ hub.subscribe((event, data: any) => {
   if (event === "account") console.log("[unimsg] account", data?.id, data?.state, data?.detail ?? "");
 });
 
-/** Quick options of Android's share sheet: refreshed after start-up, after you sent something and when chats change (at most every 10 minutes for that). */
+/** Quick options of Android's share sheet and the chats its launcher search finds: refreshed after start-up, after you sent something and when chats change (at most every 10 minutes for that). */
 let targetsTimer: NodeJS.Timeout | undefined, targetsAt = 0, targetsSent = "";
 function refreshTargets(delayMs: number) {
   clearTimeout(targetsTimer);
@@ -86,7 +86,7 @@ function refreshTargets(delayMs: number) {
     try {
       await up;
       const mode = notifyContent, snap = mode === "hidden" ? undefined : (await hub.call("snapshot", {})) as { chats?: TargetChat[] };
-      const list = await pickTargets(snap?.chats ?? [], mode, (id) => hub.call("history", { chatId: id, limit: 40, local: true }) as Promise<any[]>);
+      const list = await pickShortcuts(snap?.chats ?? [], mode, (id) => hub.call("history", { chatId: id, limit: 40, local: true }) as Promise<any[]>);
       const full = await Promise.all(list.map((t) => withAvatar(t, mode, (id) => hub.call("avatar", { kind: "chat", id }) as Promise<{ dataBase64?: string; mime?: string } | null>, avatarCache)));
       if (mode !== notifyContent) return refreshTargets(500); // changed while we were looking
       const key = JSON.stringify(full); if (key === targetsSent || !client) return;

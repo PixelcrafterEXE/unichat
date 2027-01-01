@@ -304,3 +304,6 @@ What to do, in order of preference:
 3. Keep building locally and ignore the published APKs; the updater says what is wrong instead of silently doing nothing.
 
 Do not "fix" this by generating a new keystore in CI: every published APK would then be a one-way street for everyone who already installed one.
+
+## Chats in the launcher's search
+The backend publishes up to 15 chats as dynamic shortcuts (`src/share-targets.ts` -> `node/ShareIn.java`): first the up to 6 you wrote in last, which are also the quick options of the share sheet, then the most recent other chats. 15 is Android's usual limit per app. Notification content "hidden" removes them all. Whether shortcuts show up in the search is up to the launcher.
